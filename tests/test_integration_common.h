@@ -114,60 +114,62 @@ public:
 // Embedded Test Certificates
 //=============================================================================
 
-// Embedded self-signed certificate for testing
-// Generated with:
-//   openssl req -x509 -newkey rsa:2048 -keyout key.pem -out cert.pem -days 36500 -nodes
+// Embedded self-signed certificate for testing, with its private key.
+// Generated with OpenSSL 3.4+ (older versions have no -not_before):
+//   openssl req -x509 -newkey rsa:2048 -keyout key.pem -out cert.pem -nodes
 //     -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost"
+//     -not_before 20000101000000Z -not_after 21251231235959Z
 // The subjectAltName is required: from OpenSSL 4.1, hostname checks no longer
-// fall back to the subject CN, so a CN-only certificate never matches.
+// fall back to the subject CN, so a CN-only certificate never matches. The
+// backdated start keeps the certificate valid on hosts whose clock is behind.
 inline const char* EMBEDDED_TEST_CERT = R"(-----BEGIN CERTIFICATE-----
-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
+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
+/pTVcA==
 -----END CERTIFICATE-----
 )";
 
 inline const char* EMBEDDED_TEST_KEY = R"(-----BEGIN PRIVATE KEY-----
-MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC8LYrdLMbEYwd5
-1In3BDN+qHTXMT1cHgpVkB+lwBUeNgffyDfcm+EfprVUDq3ktJQtr8WAtcrYc86W
-3pxi5ic2Ae539SUEbgg2F3Zn7mi+1qgfDXAvQNqn72I1Gb2fAZf8soTBFwbst/y2
-3Qxs7EgKznxYVYhC8OQQ8+QM/rUxprDwGLQ5QkQL8hWbnbun+hs1BCLgrJFVuyeb
-igeJRqIm/h+x2SNqYazJxHs1T31CYl7bS7+6jN0MBSn+MUlBqaakXIceVX3xDjXj
-f75a2j99cg5a/ygm5wt5lrmjKNCQuhLH3XikG2DtS7xx8kILNj42GoNPOvN6Ye/3
-lVOEiov1AgMBAAECggEACqupc2vB1KqJ5rxo2187XUwHnhk+cb4JV3s99CvtdqJZ
-NXUYx9N2A1G0eBECBtU/jsyoDimg2D/O3+q9IvWKlSssXtSBlhv4LrsLXY7dFS8+
-Zs5gBWnvzDSMlNbCFCVmvS9RTFK2M4+mTqc/uGB4oFY/olGtUaBvyk9OJ/d8hlVk
-qFSgwVcBNTKnotR1FXmsavIXWVIX0C8s3vK6h+cyMr1jNbIDOM1yILDoupSoGrwW
-vdOn2auxIA6dUdKC07L15TA+DmZXTmfOH51wrjsERDe5njTrVt6mBNbrfMELVa5T
-uAGwXLw97vZZUNtYg8cWeqyLeldCnJjsFH0X4d4HAQKBgQD1e4VFCv9HtKEj2L30
-rbrPIBjj8A8EialySrwNDxuM+SLw0Yebp+JOB6yd/Pu/CsOiz3zH8CVeVa7vcge+
-PTe6jgguVsdo3iQIjI1XyAEIhGSGLgv/TYVxiIvH/izIGTVU1uxg1bQ6HAhcjnrP
-Fm2q64QvFLzwZHgFRroa+0tjAQKBgQDEPX+kBNwvswfvnAzRXeiThrOrIehnQIXY
-6+nK+IZ0Mgj/B1yk3CEI4azasGvxpgycQsCt0X8nhOB+ITFnLoyky+e66nzUSUae
-+UG0Csil0AOkC4C37Iy/0BWvWKfqlsgr8ohTT/ROU7t1kturtdTNYRO6CJoWLVDN
-0PZ5coDM9QKBgQDHM1XA4hynVldQnGgArh2iSDyKctns57y9xxF0U2ca7WxCGPU/
-BWvpv+Z+SbULoLOCYXazVBcuxr7vBQxtfoXDd9ABsl+cpG5/FXb43Y6hF7XvAFyx
-7nkz2Qb84i/6rCIP11v3dFMMuIS8fs3/UAbsJLOd9Okg9ZZDSdJpZLQXAQKBgQCP
-8/kNDY+j4fXhXBy+/N9eUQK9d7su+tL0xGIVRWgEFqwowHLCcMQ+6qVNKvuUIVXA
-zure1v4qtDul6p197lS3kuhjYh298B7BAWGkPADiOYxiKxn6UakSEAfIQAW1fXRL
-YLeGPfGd/6hU4C0KcfEv05WP8z1tJULQKAiWIFvBfQKBgBg6GYd5iN2asymG7jE8
-xpUap9FLby6ebDmxZNY+vnXS+lX68QUhHaInzj7LC7nqtsq7HV4UpTSQLVs6RtvN
-Zq0gzE6q4wVddwSQnS5BsFOBHTZcdt7GBA5fc36JQ3lIWtfCntZUL9uv+MYb7R3D
-34Pd5Fx9zFaouZawhhAC79jA
+MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC/sYej1g549i5c
+L5imYB2a4vSo0db8aTCIZmO2xrSV9sB0zXo8LCHLertRJMr+Ly3v9TM+y10qDs+U
+Q0AsWC0B5CP2gChbW+g06YBKZxGV42EVMKiA3m4lAkhq95ooXzJVRfjDgvGbb5GO
+g/L8aCd/KfNB8pmg2jYdZn4pRzBFykf5zD9EHoJaIO2EOU/R0dG81Zapn6inVSSo
+97kWNaNw6ske3tKYsDdc3c1FQ+atloFVEFYjLedXRxqYLUXPbb5aLNg/fRjW2ztA
+TdxcmDxt1X+EyAeBCNw5vh2MY3mBefjxABU2rLMGQ77w2DEQNxV5U346ktmJdy7D
+gwaTm2pxAgMBAAECggEAFFEakTDEw+lDrJ2Wzjttp9baG3JyGLqFXE+NzfdteF94
+smh8xhffVROi+sytfxc9BSu1zLf9HdIICiy+hnSqAINPlHas0FIDYGhHIpud74bz
+6S0JDu+EOQPu7PdlLVY5nXQXE5GzTcgbY0F05W+ckAvALoMp6TR3e9I7GODkquDA
+nuiUoKdch9esmr/+vTQBjkNNvO6ie84FdC0bDpF6tP0XQFtF4tYzz+dS5Qeke9YY
+ut+hVw6/gGitwaQtvZlU/zem9A/wCf/Z+3P+DABqbj61WqRtulSu25tpeQlwNpD2
+ghdzC1kCFEkIZosfDFdXqA8YQAf80e7E86/SZViqgQKBgQDd/fo1mBds++7IsKP5
+qVr20psv0zHJZ4NNhENG5UuII0Qmy4/Gh2x9aBVfSV9DPY51mRG7phqtXb51FKH5
+eA1SMIXd53xR+oXNivHZGUw/TWPVaEBmjqjEHKidaoDhLNBNN6J+CkH76Q2f7ax4
+jN0P4GCttygXIE/YWntMMyVh6QKBgQDdD09KazxVTh6FJtrwZF0/0OnVw8Q1sllG
+ln6qOUw+TI19V7ZO2JPAzrS4H+sRuq4F8vhUgtJEGrKCMboN15hY+jtaU58IGQCW
+WV5Q9Htxa0r7EhIecw971aXJrg0BvOvS+TOIebz/mToTh21D69wySebvgR+K1dHM
+s02HnsgnSQKBgQCsA0bEDIvqWPTX8Xe91uqzYtH5Ju7nHxxxDlGLN9VlMd53KTjJ
+HtqD+gjFgvccBTDEEs3Y14bIW2FfG5O+2LWJwCuanOqKI1NWx5lLHf0k9/SpwlRU
+o6pF++bzwzkGQlFN5BQ3Ef+7EQULrYD9EDmjObvwH4IjGViFTudHTkJjMQKBgEJm
+5ORvzdG6A4TvpPhszW3r7TGe+oM+rX58mlO7nmFgUWgDPun0OH3EGZjtTYkn0DpN
+P7bzDQIUGubs1PxvdH3VvJpnX+/owrpm4ePjbGknV4CPbw3idhY2mPQ56gJJo3Te
+ElK+br1AY6eWGIY8hQo+FLaAzN7BV6HrgjBoy6qxAoGBAKxr7HHyBm/yxd85FMuO
+6/4NYNe9h8V2nrGbaXibcJ+h6/dNjyYfc2vsREIfH3HsHU2JAxyJk17SNjGfX4bf
+K+8bok2xc7vuo4bKdmWwk+saymmfo18Z/yprun9pDt33HjHpeLcMc6qr/cMdjR09
+MP5zWqTNcWKp7cBqS5jvYQFI
 -----END PRIVATE KEY-----
 )";
 
