@@ -20,6 +20,16 @@ throwBuildError(T res, T err_res)
   }
 }
 
+// xmlBufferLength() returns int, but the length it reports is an unsigned int
+// (xmlBuffer::use). Older libxml2, such as 2.9, lets a buffer grow past
+// INT_MAX, so the int comes back negative. Converting it back to unsigned int
+// gives the real length; converting it straight to size_t would not.
+size_t
+bufferLength(const xmlBuffer* buf)
+{
+  return static_cast<unsigned int>(xmlBufferLength(buf));
+}
+
 } // anonymous namespace
 
 //
@@ -80,7 +90,7 @@ XmlBuilder::content() const
 {
   xmlTextWriterFlush(writer);
   auto cdata = reinterpret_cast<const char*>(xmlBufferContent(buf));
-  return std::string(cdata, static_cast<size_t>(xmlBufferLength(buf)));
+  return std::string(cdata, bufferLength(buf));
 }
 
 std::string_view
@@ -88,7 +98,7 @@ XmlBuilder::content_view() const
 {
   xmlTextWriterFlush(writer);
   auto cdata = reinterpret_cast<const char*>(xmlBufferContent(buf));
-  return std::string_view(cdata, static_cast<size_t>(xmlBufferLength(buf)));
+  return std::string_view(cdata, bufferLength(buf));
 }
 
 } // namespace iqxmlrpc
