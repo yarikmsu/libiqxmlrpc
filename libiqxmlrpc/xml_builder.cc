@@ -80,7 +80,7 @@ XmlBuilder::content() const
 {
   xmlTextWriterFlush(writer);
   auto cdata = reinterpret_cast<const char*>(xmlBufferContent(buf));
-  return std::string(cdata, buf->use);
+  return std::string(cdata, static_cast<size_t>(xmlBufferLength(buf)));
 }
 
 std::string_view
@@ -88,7 +88,7 @@ XmlBuilder::content_view() const
 {
   xmlTextWriterFlush(writer);
   auto cdata = reinterpret_cast<const char*>(xmlBufferContent(buf));
-  return std::string_view(cdata, buf->use);
+  return std::string_view(cdata, static_cast<size_t>(xmlBufferLength(buf)));
 }
 
 } // namespace iqxmlrpc
