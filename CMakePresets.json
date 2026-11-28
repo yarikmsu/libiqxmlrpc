@@ -1,5 +1,5 @@
 {
-  "version": 6,
+  "version": 3,
   "cmakeMinimumRequired": {
     "major": 3,
     "minor": 21,
@@ -26,7 +26,7 @@
       "cacheVariables": {
         "CMAKE_C_COMPILER": "clang",
         "CMAKE_CXX_COMPILER": "clang++",
-        "CMAKE_CXX_FLAGS": "-DBOOST_TIMER_ENABLE_DEPRECATED -fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer",
+        "CMAKE_CXX_FLAGS": "-DBOOST_TIMER_ENABLE_DEPRECATED -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer",
         "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
         "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined",
         "LIB_FUZZING_ENGINE": "-fsanitize=fuzzer",
@@ -48,7 +48,7 @@
       "cacheVariables": {
         "CMAKE_C_COMPILER": "/opt/homebrew/opt/llvm/bin/clang",
         "CMAKE_CXX_COMPILER": "/opt/homebrew/opt/llvm/bin/clang++",
-        "CMAKE_CXX_FLAGS": "-DBOOST_TIMER_ENABLE_DEPRECATED -fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer",
+        "CMAKE_CXX_FLAGS": "-DBOOST_TIMER_ENABLE_DEPRECATED -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer",
         "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined -L/opt/homebrew/opt/llvm/lib/c++ -Wl,-rpath,/opt/homebrew/opt/llvm/lib/c++",
         "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined -L/opt/homebrew/opt/llvm/lib/c++ -Wl,-rpath,/opt/homebrew/opt/llvm/lib/c++",
         "LIB_FUZZING_ENGINE": "-fsanitize=fuzzer",
@@ -70,7 +70,7 @@
       "cacheVariables": {
         "CMAKE_C_COMPILER": "/usr/local/opt/llvm/bin/clang",
         "CMAKE_CXX_COMPILER": "/usr/local/opt/llvm/bin/clang++",
-        "CMAKE_CXX_FLAGS": "-DBOOST_TIMER_ENABLE_DEPRECATED -fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer",
+        "CMAKE_CXX_FLAGS": "-DBOOST_TIMER_ENABLE_DEPRECATED -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer",
         "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined -L/usr/local/opt/llvm/lib/c++ -Wl,-rpath,/usr/local/opt/llvm/lib/c++",
         "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined -L/usr/local/opt/llvm/lib/c++ -Wl,-rpath,/usr/local/opt/llvm/lib/c++",
         "LIB_FUZZING_ENGINE": "-fsanitize=fuzzer",
@@ -116,15 +116,18 @@
     },
     {
       "name": "fuzzing",
-      "configurePreset": "fuzzing"
+      "configurePreset": "fuzzing",
+      "targets": ["fuzzers"]
     },
     {
       "name": "fuzzing-macos",
-      "configurePreset": "fuzzing-macos"
+      "configurePreset": "fuzzing-macos",
+      "targets": ["fuzzers"]
     },
     {
       "name": "fuzzing-macos-intel",
-      "configurePreset": "fuzzing-macos-intel"
+      "configurePreset": "fuzzing-macos-intel",
+      "targets": ["fuzzers"]
     },
     {
       "name": "asan",

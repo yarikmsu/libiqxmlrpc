@@ -1,0 +1,48 @@
+# Daily ClusterFuzzLite maintenance: corpus pruning (required when batch
+# fuzzing runs) and a fuzzing coverage report, uploaded as an artifact.
+name: ClusterFuzzLite cron tasks
+
+on:
+  schedule:
+    - cron: '43 6 * * *'  # Daily at 06:43 UTC, after the last batch run (04:17)
+  workflow_dispatch:
+
+permissions: read-all
+
+jobs:
+  Pruning:
+    runs-on: ubuntu-latest
+    # Replaces the corpus, so it waits for any batch fuzzing run to finish.
+    # See the concurrency comment in cflite_batch.yml.
+    concurrency:
+      group: cflite-corpus
+      cancel-in-progress: false
+    steps:
+    - name: Build fuzzers
+      uses: google/clusterfuzzlite/actions/build_fuzzers@v1
+      with:
+        language: c++
+
+    - name: Run fuzzers
+      uses: google/clusterfuzzlite/actions/run_fuzzers@v1
+      with:
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+        fuzz-seconds: 600
+        mode: prune
+
+  Coverage:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Build fuzzers
+      uses: google/clusterfuzzlite/actions/build_fuzzers@v1
+      with:
+        language: c++
+        sanitizer: coverage
+
+    - name: Run fuzzers
+      uses: google/clusterfuzzlite/actions/run_fuzzers@v1
+      with:
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+        fuzz-seconds: 600
+        mode: coverage
+        sanitizer: coverage

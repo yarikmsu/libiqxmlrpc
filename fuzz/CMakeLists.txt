@@ -5,8 +5,10 @@ cmake_minimum_required(VERSION 3.10)
 # Build requirements:
 #   - LIB_FUZZING_ENGINE must be set (e.g., -fsanitize=fuzzer for libFuzzer)
 #   - Recommend building with ASan/UBSan for maximum bug detection:
-#     cmake -DCMAKE_CXX_FLAGS="-fsanitize=fuzzer-no-link,address,undefined" \
+#     cmake -DCMAKE_CXX_FLAGS="-fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=undefined" \
 #           -DLIB_FUZZING_ENGINE="-fsanitize=fuzzer" ..
+#     (-fno-sanitize-recover=undefined makes a UBSan error stop the fuzzer
+#     and save the input; otherwise it is only printed.)
 #
 # Running fuzzers:
 #   ./fuzz_request -dict=../fuzz/xml.dict corpus/request/
@@ -52,14 +54,23 @@ set(FUZZ_TARGETS
 
 foreach(target ${FUZZ_TARGETS})
   # EXCLUDE_FROM_ALL prevents building fuzz targets in normal builds
-  # Build explicitly with: make <target_name> (e.g., make fuzz_request)
+  # Build explicitly with: cmake --build <dir> --target fuzzers
+  # (or a single one, e.g. --target fuzz_request)
   add_executable(${target} EXCLUDE_FROM_ALL ${target}.cc)
   target_link_libraries(${target} iqxmlrpc ${LIB_FUZZING_ENGINE})
   target_include_directories(${target} PRIVATE ${CMAKE_SOURCE_DIR})
 endforeach()
 
-# Copy dictionaries with OSS-Fuzz naming convention
-# OSS-Fuzz expects <fuzzer_name>.dict alongside the fuzzer binary
+add_custom_target(fuzzers)
+add_dependencies(fuzzers ${FUZZ_TARGETS})
+
+# FUZZ_TARGETS, one per line, for .clusterfuzzlite/build.sh and the CI fuzz
+# job, so neither keeps its own copy of the list
+string(REPLACE ";" "\n" FUZZ_TARGETS_LINES "${FUZZ_TARGETS}")
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/fuzz_targets.txt "${FUZZ_TARGETS_LINES}\n")
+
+# Copy dictionaries as <fuzzer_name>.dict, the libFuzzer/ClusterFuzzLite
+# convention; .clusterfuzzlite/build.sh ships them next to each binary
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/xml.dict
                ${CMAKE_CURRENT_BINARY_DIR}/fuzz_request.dict COPYONLY)
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/xml.dict
@@ -78,7 +89,8 @@ configure_file(${CMAKE_CURRENT_SOURCE_DIR}/dispatcher.dict
                ${CMAKE_CURRENT_BINARY_DIR}/fuzz_dispatcher.dict COPYONLY)
 
 # Copy seed corpus directories for local testing
-# OSS-Fuzz uses _seed_corpus.zip files created by build.sh
+# ClusterFuzzLite uses <fuzzer_name>_seed_corpus.zip files that
+# .clusterfuzzlite/build.sh creates from the same directories
 file(GLOB CORPUS_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/corpus/*")
 foreach(corpus_dir ${CORPUS_DIRS})
   get_filename_component(corpus_name ${corpus_dir} NAME)

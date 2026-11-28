@@ -1,0 +1,56 @@
+# Fuzzes each pull request with ClusterFuzzLite (build: .clusterfuzzlite/).
+# Crashes already present on master (see cflite_build.yml) are not reported.
+# https://google.github.io/clusterfuzzlite/running-clusterfuzzlite/github-actions/
+name: ClusterFuzzLite PR fuzzing
+
+on:
+  pull_request:
+    branches: [ master ]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'doc/**'
+      - 'NEWS'
+
+permissions: read-all
+
+jobs:
+  PR:
+    name: PR fuzzing (${{ matrix.sanitizer }})
+    runs-on: ubuntu-latest
+    concurrency:
+      group: ${{ github.workflow }}-${{ matrix.sanitizer }}-${{ github.ref }}
+      cancel-in-progress: true
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer:
+          - address
+          - undefined
+    steps:
+    - name: Build fuzzers (${{ matrix.sanitizer }})
+      uses: google/clusterfuzzlite/actions/build_fuzzers@v1
+      with:
+        language: c++
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+        sanitizer: ${{ matrix.sanitizer }}
+
+    - name: Run fuzzers (${{ matrix.sanitizer }})
+      uses: google/clusterfuzzlite/actions/run_fuzzers@v1
+      with:
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+        fuzz-seconds: 300
+        mode: code-change
+        sanitizer: ${{ matrix.sanitizer }}
+
+    # ClusterFuzzLite's own crash artifact (crashes-<target>) has no sanitizer
+    # in its name, so when both jobs crash in the same target only one of them
+    # is kept. Upload this job's reproducers under its own name, with a prefix
+    # that keeps it apart from ClusterFuzzLite's.
+    - name: Upload crash reproducers (${{ matrix.sanitizer }})
+      if: failure()
+      uses: actions/upload-artifact@v7.0.1
+      with:
+        name: pr-crashes-${{ matrix.sanitizer }}
+        path: out/artifacts
+        if-no-files-found: ignore

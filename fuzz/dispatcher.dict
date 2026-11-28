@@ -62,7 +62,6 @@
 "../"
 "...\\"
 
-# Empty/boundary cases
-""
+# Empty/boundary cases (libFuzzer rejects an empty "" entry)
 " "
 "\x00"

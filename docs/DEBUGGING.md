@@ -6,7 +6,7 @@ Quick reference for debugging. For detailed guides, see related docs.
 
 ### AddressSanitizer (ASan/UBSan)
 ```bash
-cmake .. -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+cmake .. -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
 make check
 ```
 

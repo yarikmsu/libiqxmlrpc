@@ -66,12 +66,14 @@ jobs:
       run: sudo apt-get update && sudo apt-get install -y clang libboost-dev libboost-date-time-dev libboost-thread-dev libboost-test-dev libboost-program-options-dev libboost-chrono-dev libxml2-dev libssl-dev
 
     - name: Configure
+      # -fno-sanitize-recover=undefined: a UBSan error aborts the test, so it
+      # fails this job instead of only being printed.
       run: |
         mkdir build && cd build
         cmake -Dbuild_tests=ON \
           -DCMAKE_C_COMPILER=clang \
           -DCMAKE_CXX_COMPILER=clang++ \
-          -DCMAKE_CXX_FLAGS="-DBOOST_TIMER_ENABLE_DEPRECATED -fsanitize=address,undefined -fno-omit-frame-pointer" \
+          -DCMAKE_CXX_FLAGS="-DBOOST_TIMER_ENABLE_DEPRECATED -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" \
           -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
           -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined" \
           ..
@@ -209,7 +211,7 @@ jobs:
         cmake \
           -DCMAKE_C_COMPILER=clang \
           -DCMAKE_CXX_COMPILER=clang++ \
-          -DCMAKE_CXX_FLAGS="-DBOOST_TIMER_ENABLE_DEPRECATED -fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer" \
+          -DCMAKE_CXX_FLAGS="-DBOOST_TIMER_ENABLE_DEPRECATED -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" \
           -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
           -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined" \
           -DLIB_FUZZING_ENGINE="-fsanitize=fuzzer" \
@@ -218,59 +220,54 @@ jobs:
           ..
 
     - name: Build
-      run: cmake --build build
-
-    - name: Create corpus directories
-      run: |
-        mkdir -p corpus/request corpus/response corpus/http corpus/value
-        # Seed corpus for request fuzzer
-        echo '<?xml version="1.0"?><methodCall><methodName>test</methodName></methodCall>' > corpus/request/seed1.xml
-        echo '<?xml version="1.0"?><methodCall><methodName>sum</methodName><params><param><value><i4>1</i4></value></param></params></methodCall>' > corpus/request/seed2.xml
-        # Seed corpus for response fuzzer
-        echo '<?xml version="1.0"?><methodResponse><params><param><value><string>OK</string></value></param></params></methodResponse>' > corpus/response/seed1.xml
-        echo '<?xml version="1.0"?><methodResponse><fault><value><struct><member><name>faultCode</name><value><int>1</int></value></member></struct></value></fault></methodResponse>' > corpus/response/seed2.xml
-        # Seed corpus for HTTP fuzzer
-        printf 'POST /RPC2 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\n' > corpus/http/seed1.txt
-        printf 'HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: 50\r\n\r\n' > corpus/http/seed2.txt
-        # Seed corpus for value fuzzer (raw value content)
-        echo '<i4>42</i4>' > corpus/value/seed1.xml
-        echo '<array><data><value><string>test</string></value></data></array>' > corpus/value/seed2.xml
-        echo '<struct><member><name>key</name><value><boolean>1</boolean></value></member></struct>' > corpus/value/seed3.xml
+      # Fuzz targets are EXCLUDE_FROM_ALL, so they must be requested explicitly.
+      run: cmake --build build --target fuzzers
 
     - name: Run fuzzers
+      # Every target in fuzz/CMakeLists.txt (listed in fuzz_targets.txt), 30 s
+      # each, starting from its seeds in fuzz/corpus/ (CMake copies them to
+      # build/fuzz/corpus/). A finding (crash, leak, UBSan error, timeout,
+      # OOM) or a missing binary fails the step, but only after every target
+      # has run, so one finding does not hide another. Findings are saved as
+      # findings/<target>-<kind>-<hash>. -timeout bounds a single input;
+      # timeout-minutes bounds the whole step (11 x 30 s of fuzzing).
+      timeout-minutes: 15
+      working-directory: build/fuzz
       run: |
-        cd build/fuzz
-        echo "=== Running fuzz_request (45s) ==="
-        timeout 45 ./fuzz_request -dict=../../fuzz/xml.dict ../../corpus/request/ 2>&1 || true
-        echo ""
-        echo "=== Running fuzz_response (45s) ==="
-        timeout 45 ./fuzz_response -dict=../../fuzz/xml.dict ../../corpus/response/ 2>&1 || true
-        echo ""
-        echo "=== Running fuzz_http (45s) ==="
-        timeout 45 ./fuzz_http -dict=../../fuzz/http.dict ../../corpus/http/ 2>&1 || true
-        echo ""
-        echo "=== Running fuzz_value (45s) ==="
-        timeout 45 ./fuzz_value -dict=../../fuzz/xml.dict ../../corpus/value/ 2>&1 || true
+        mapfile -t targets < fuzz_targets.txt
+        if [ ${#targets[@]} -eq 0 ]; then
+          echo "::error::fuzz_targets.txt lists no fuzz targets"
+          exit 1
+        fi
+        mkdir -p findings
+        failed=()
+        for name in "${targets[@]}"; do
+          corpus="corpus/${name#fuzz_}"
+          mkdir -p "$corpus"
+          dict=()
+          if [ -f "$name.dict" ]; then dict=("-dict=$name.dict"); fi
+          echo "=== $name (30 s) ==="
+          if ! "./$name" -max_total_time=30 -timeout=25 "${dict[@]}" \
+              -artifact_prefix="findings/$name-" "$corpus" 2>&1; then
+            failed+=("$name")
+          fi
+          echo ""
+        done
+        if [ ${#failed[@]} -gt 0 ]; then
+          echo "::error::Fuzzing failed for: ${failed[*]}"
+          exit 1
+        fi
+        echo "All ${#targets[@]} fuzz targets ran without findings."
       env:
         ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
         UBSAN_OPTIONS: print_stacktrace=1:abort_on_error=1
 
-    - name: Check for crashes
-      run: |
-        if ls build/fuzz/crash-* 2>/dev/null || ls build/fuzz/oom-* 2>/dev/null; then
-          echo "::error::Fuzzer found crashes!"
-          exit 1
-        fi
-        echo "No crashes found"
-
-    - name: Upload crash artifacts
+    - name: Upload fuzzer findings
       uses: actions/upload-artifact@v7.0.1
       if: failure()
       with:
         name: fuzzer-crashes
-        path: |
-          build/fuzz/crash-*
-          build/fuzz/oom-*
+        path: build/fuzz/findings/
         if-no-files-found: ignore
 
   cppcheck:

@@ -1,0 +1,72 @@
+# Long-running fuzzing of master. Grows the corpus that PR fuzzing starts from;
+# corpora, crashes and coverage are kept as workflow artifacts.
+#
+# One sanitizer per workflow run. ClusterFuzzLite names corpus and crash
+# artifacts after the fuzz target only (cifuzz-corpus-<target>), and an
+# artifact name can be used once per run, so parallel sanitizer jobs in one
+# run would silently drop each other's corpus. Each run starts from the corpus
+# the previous run uploaded. Runs are 2 h apart, and the concurrency group
+# below makes a run wait if the previous one is late.
+name: ClusterFuzzLite batch fuzzing
+
+on:
+  schedule:
+    # Each cron string is also in the sanitizer mapping below; change both.
+    - cron: '17 0 * * *'  # address,   daily at 00:17 UTC
+    - cron: '17 2 * * *'  # undefined, daily at 02:17 UTC
+    - cron: '17 4 * * *'  # memory,    daily at 04:17 UTC
+  workflow_dispatch:
+    inputs:
+      sanitizer:
+        description: Sanitizer
+        type: choice
+        options:
+          - address
+          - undefined
+          - memory
+        default: address
+
+permissions: read-all
+
+jobs:
+  BatchFuzzing:
+    name: Batch fuzzing (${{ matrix.sanitizer }})
+    runs-on: ubuntu-latest
+    # Shared with the Pruning job in cflite_cron.yml. Each of them downloads
+    # the newest corpus and uploads its own, so two at once would lose what
+    # the first to finish added (or undo the pruning). GitHub keeps only the
+    # newest waiting job in a group and cancels any older one still waiting.
+    concurrency:
+      group: cflite-corpus
+      cancel-in-progress: false
+    strategy:
+      matrix:
+        # A single entry: the sanitizer for this run, from the dispatch input
+        # or from the cron string that started it. A cron string missing
+        # here gives "unmapped", and the first step fails the run.
+        sanitizer:
+          - ${{ inputs.sanitizer || (github.event.schedule == '17 0 * * *' && 'address') || (github.event.schedule == '17 2 * * *' && 'undefined') || (github.event.schedule == '17 4 * * *' && 'memory') || 'unmapped' }}
+    steps:
+    # A schedule changed without its mapping must fail, not quietly turn into
+    # another sanitizer's run.
+    - name: Check the sanitizer mapping
+      if: matrix.sanitizer == 'unmapped'
+      env:
+        SCHEDULE: ${{ github.event.schedule }}
+      run: |
+        echo "::error::No sanitizer is mapped to the schedule '$SCHEDULE' in cflite_batch.yml"
+        exit 1
+
+    - name: Build fuzzers (${{ matrix.sanitizer }})
+      uses: google/clusterfuzzlite/actions/build_fuzzers@v1
+      with:
+        language: c++
+        sanitizer: ${{ matrix.sanitizer }}
+
+    - name: Run fuzzers (${{ matrix.sanitizer }})
+      uses: google/clusterfuzzlite/actions/run_fuzzers@v1
+      with:
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+        fuzz-seconds: 3600
+        mode: batch
+        sanitizer: ${{ matrix.sanitizer }}

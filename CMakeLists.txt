@@ -8,8 +8,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Enable strict compiler warnings by default
+option(ENABLE_WERROR "Treat compiler warnings as errors" ON)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    add_compile_options(-Wall -Wextra -Weffc++ -Werror)
+    add_compile_options(-Wall -Wextra -Weffc++)
+    if(ENABLE_WERROR)
+        add_compile_options(-Werror)
+    endif()
 endif()
 
 # Code coverage option
