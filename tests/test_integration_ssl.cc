@@ -291,6 +291,33 @@ BOOST_AUTO_TEST_CASE(ssl_hostname_verification_enabled_accessor)
   BOOST_CHECK(!guard->hostname_verification_enabled());
 }
 
+// Verifier that respects OpenSSL's verification result.
+// Unlike TrackingVerifier (which accepts all), this returns preverified_ok
+// so that hostname mismatches cause actual TLS failures. It also counts the
+// failures by cause, so tests can tell a hostname mismatch from any other
+// verification error (an untrusted or not yet valid certificate, say).
+class StrictVerifier : public iqnet::ssl::ConnectionVerifier {
+  mutable std::atomic<int> call_count_{0};
+  mutable std::atomic<int> hostname_mismatches_{0};
+  mutable std::atomic<int> other_errors_{0};
+
+  int do_verify(bool preverified_ok, X509_STORE_CTX* ctx) const override {
+    ++call_count_;
+    if (!preverified_ok) {
+      if (X509_STORE_CTX_get_error(ctx) == X509_V_ERR_HOSTNAME_MISMATCH)
+        ++hostname_mismatches_;
+      else
+        ++other_errors_;
+    }
+    return preverified_ok ? 1 : 0;
+  }
+
+public:
+  int get_call_count() const { return call_count_.load(); }
+  int hostname_mismatches() const { return hostname_mismatches_.load(); }
+  int other_errors() const { return other_errors_.load(); }
+};
+
 // Integration test: hostname verification using per-connection API (thread-safe)
 BOOST_FIXTURE_TEST_CASE(https_hostname_verification, HttpsIntegrationFixture)
 {
@@ -299,6 +326,12 @@ BOOST_FIXTURE_TEST_CASE(https_hostname_verification, HttpsIntegrationFixture)
 
   // Enable hostname verification at Ctx level (verification flag)
   get_context()->set_hostname_verification(true);
+
+  // Trust the test certificate and enforce the verification result. Without
+  // a verifier the handshake ignores it, and a mismatch would pass unseen.
+  BOOST_REQUIRE(get_context()->load_verify_locations(temp_cert_path_));
+  StrictVerifier strict_verifier;
+  get_context()->verify_server(&strict_verifier);
 
   start_server(210);
   auto client = create_client();
@@ -311,6 +344,9 @@ BOOST_FIXTURE_TEST_CASE(https_hostname_verification, HttpsIntegrationFixture)
 
   BOOST_CHECK(!r.is_fault());
   BOOST_CHECK_EQUAL(r.value().get_string(), "hostname test");
+  BOOST_CHECK_GT(strict_verifier.get_call_count(), 0);
+  BOOST_CHECK_EQUAL(strict_verifier.hostname_mismatches(), 0);
+  BOOST_CHECK_EQUAL(strict_verifier.other_errors(), 0);
 }
 
 // Integration test: legacy Ctx-level hostname API still works (backward compat)
@@ -323,6 +359,11 @@ BOOST_FIXTURE_TEST_CASE(https_hostname_verification_legacy, HttpsIntegrationFixt
   get_context()->set_hostname_verification(true);
   get_context()->set_expected_hostname("localhost");
 
+  // Enforce the verification result, as in https_hostname_verification
+  BOOST_REQUIRE(get_context()->load_verify_locations(temp_cert_path_));
+  StrictVerifier strict_verifier;
+  get_context()->verify_server(&strict_verifier);
+
   start_server(212);
   auto client = create_client();
 
@@ -330,22 +371,10 @@ BOOST_FIXTURE_TEST_CASE(https_hostname_verification_legacy, HttpsIntegrationFixt
 
   BOOST_CHECK(!r.is_fault());
   BOOST_CHECK_EQUAL(r.value().get_string(), "legacy hostname test");
+  BOOST_CHECK_GT(strict_verifier.get_call_count(), 0);
+  BOOST_CHECK_EQUAL(strict_verifier.hostname_mismatches(), 0);
+  BOOST_CHECK_EQUAL(strict_verifier.other_errors(), 0);
 }
-
-// Verifier that respects OpenSSL's verification result.
-// Unlike TrackingVerifier (which accepts all), this returns preverified_ok
-// so that hostname mismatches cause actual TLS failures.
-class StrictVerifier : public iqnet::ssl::ConnectionVerifier {
-  mutable std::atomic<int> call_count_{0};
-
-  int do_verify(bool preverified_ok, X509_STORE_CTX*) const override {
-    ++call_count_;
-    return preverified_ok ? 1 : 0;
-  }
-
-public:
-  int get_call_count() const { return call_count_.load(); }
-};
 
 // Single-threaded negative test: wrong hostname must be rejected.
 // This proves hostname verification actually enforces mismatches,
@@ -364,12 +393,16 @@ BOOST_FIXTURE_TEST_CASE(https_hostname_mismatch_rejected, HttpsIntegrationFixtur
   start_server(214);
   auto client = create_client();
 
-  // Set a hostname that does NOT match the cert's CN ("localhost")
+  // Set a hostname that does NOT match the cert's subjectAltName (DNS:localhost)
   client->set_expected_hostname("wrong.example.com");
 
   BOOST_CHECK_THROW(
     client->execute("echo", Value("should fail")),
     std::exception);
+
+  // It must fail because of the hostname, not another verification error
+  BOOST_CHECK_GT(strict_verifier.hostname_mismatches(), 0);
+  BOOST_CHECK_EQUAL(strict_verifier.other_errors(), 0);
 }
 
 // Legacy Ctx-level negative test: wrong hostname via Ctx API must be rejected.
@@ -394,6 +427,10 @@ BOOST_FIXTURE_TEST_CASE(https_hostname_mismatch_rejected_legacy, HttpsIntegratio
   BOOST_CHECK_THROW(
     client->execute("echo", Value("should fail")),
     std::exception);
+
+  // It must fail because of the hostname, not another verification error
+  BOOST_CHECK_GT(strict_verifier.hostname_mismatches(), 0);
+  BOOST_CHECK_EQUAL(strict_verifier.other_errors(), 0);
 }
 
 // Concurrent test: prove per-connection hostname isolation.
@@ -480,6 +517,11 @@ BOOST_FIXTURE_TEST_CASE(concurrent_hostname_different_clients, HttpsIntegrationF
   // Odd threads ("wrong.example.com") should all fail with hostname mismatch
   BOOST_CHECK_EQUAL(correct_failure.load(), odd_threads * REQUESTS_PER_THREAD);
   BOOST_CHECK_EQUAL(wrong_success.load(), 0);
+
+  // ...and fail because of the hostname: one mismatch per odd-thread request,
+  // and no other verification error on any connection.
+  BOOST_CHECK_EQUAL(strict_verifier.hostname_mismatches(), odd_threads * REQUESTS_PER_THREAD);
+  BOOST_CHECK_EQUAL(strict_verifier.other_errors(), 0);
 }
 
 // Test: SNI-only path when hostname is set but verification is disabled.
@@ -527,7 +569,7 @@ BOOST_FIXTURE_TEST_CASE(https_per_conn_mismatched_hostname_sni_only_succeeds, Ht
   auto client = create_client();
 
   // Set a WRONG hostname — but since verification is disabled, only SNI is
-  // applied and the connection should succeed (cert CN=localhost, SNI=wrong)
+  // applied and the connection should succeed (cert SAN DNS:localhost, SNI=wrong)
   client->set_expected_hostname("wrong.example.com");
 
   Response r = client->execute("echo", Value("sni only wrong hostname"));
