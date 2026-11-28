@@ -108,6 +108,8 @@ For per-connection hostname verification:
 client->set_expected_hostname("api.example.com");
 ```
 
+The server certificate must list that host name in a subjectAltName DNS entry. From OpenSSL 4.1, hostname verification no longer falls back to the subject CN, so a certificate that names its host only in the CN fails the handshake (reported as an SSL I/O error).
+
 **Warning:** The legacy `Ctx::client_only()` does **not** verify server certificates (Finding #1). Only use it for testing.
 
 ---

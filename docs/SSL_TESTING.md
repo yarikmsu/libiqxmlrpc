@@ -2,10 +2,21 @@
 
 ## Embedded Test Certificates
 
-Tests use embedded self-signed certificates defined in `tests/test_integration.cc`:
+Tests use an embedded self-signed certificate defined in `tests/test_integration_common.h`:
 - `EMBEDDED_TEST_CERT` - PEM certificate for localhost
 - `EMBEDDED_TEST_KEY` - Corresponding private key
 - Use `create_temp_cert_files()` to write them to /tmp for SSL context creation
+
+To regenerate them (OpenSSL 3.4+, for `-not_before`):
+
+```bash
+openssl req -x509 -newkey rsa:2048 -keyout key.pem -out cert.pem -nodes \
+    -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost" \
+    -not_before 20000101000000Z -not_after 21251231235959Z
+```
+
+- The `subjectAltName` is required. From OpenSSL 4.1, hostname verification no longer falls back to the subject CN, so a CN-only certificate fails every test that verifies `localhost`.
+- The backdated start keeps the certificate valid on hosts whose clock is behind.
 
 ## SSL Context Setup Pattern
 
