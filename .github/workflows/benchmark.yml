@@ -34,19 +34,23 @@ env:
   # Local testing showed max ~8.5% variance on identical code
   REGRESSION_THRESHOLD: ${{ github.event.inputs.threshold || '15' }}
   # Relaxed threshold for high-variance benchmarks (tier 1)
-  # perf_lockfree_queue_p90_latency: ~37% CI variance observed (scheduler jitter)
   # perf_struct_access, perf_array_access, perf_array_iterate, perf_struct_iterate:
   #   tight loops sensitive to instruction cache alignment (binary layout changes)
   RELAXED_THRESHOLD: '25'
-  RELAXED_BENCHMARKS: 'perf_lockfree_queue_p90_latency,perf_struct_access,perf_array_access,perf_array_iterate,perf_struct_iterate'
+  RELAXED_BENCHMARKS: 'perf_struct_access,perf_array_access,perf_array_iterate,perf_struct_iterate'
   # Very high variance benchmarks (tier 2)
   # perf_string_to_int_new: extreme variance on CI (~70%)
   # Sub-nanosecond benchmarks (<1ns): at ~0.3ns/op we measure 1 CPU cycle;
-  # a single cycle of jitter causes 100% swings (1 cycle → 2 cycles).
-  # 120% threshold accommodates the physical measurement floor.
-  # perf_ssl_result_return_code: ~0.3ns, SSL result code check
+  # a single cycle of jitter causes 100% swings (1 cycle → 2 cycles), and a
+  # change in code layout can cost a cycle in every run of a build
+  # (perf_ssl_result_ok_return: 0.31 → 0.62 ns, unchanged code, 3 attempts).
+  # 120% threshold accommodates the physical measurement floor; every
+  # benchmark under 1 ns belongs here. (The base64 encodes return a cached
+  # string, so they are sub-nanosecond too.)
+  # perf_lockfree_queue_p90_latency, perf_mutex_queue_p90_latency: thread
+  #   scheduling latency; master's own baseline varied 2.1x between CI runs.
   RELAXED_THRESHOLD_2: '120'
-  RELAXED_BENCHMARKS_2: 'perf_string_to_int_new,perf_atomic_bool_write,perf_type_check_int_false,perf_type_check_int_true,perf_type_check_string_true,perf_ssl_result_return_code'
+  RELAXED_BENCHMARKS_2: 'perf_string_to_int_new,perf_atomic_bool_read,perf_atomic_bool_write,perf_type_check_int_false,perf_type_check_int_true,perf_type_check_string_true,perf_ssl_result_return_code,perf_ssl_result_ok_return,perf_ssl_result_ok_exception,perf_ssl_switch_state_return,perf_base64_encode_1kb,perf_base64_encode_64kb,perf_lockfree_queue_p90_latency,perf_mutex_queue_p90_latency'
 
 jobs:
   benchmark:
