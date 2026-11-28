@@ -4,7 +4,8 @@
 # Both branches are benchmarked in the same CI run for accurate comparison.
 #
 # Benchmarks run on ubuntu-24.04 with fixed -march=x86-64-v3 for consistent results.
-# Uses minimum of 5 runs for stability (best achievable performance).
+# PR and master runs alternate (6 each), and each benchmark's minimum across
+# its runs is compared (best achievable performance).
 
 name: Benchmark
 
@@ -100,64 +101,48 @@ jobs:
       run: |
         set -euo pipefail
         cd build
-        make -j$(nproc) performance-test performance-m1-m4-test
+        make -j"$(nproc)" performance-test performance-m1-m4-test
 
-    - name: Benchmark PR branch
+    - name: Build master benchmarks
       run: |
         set -euo pipefail
-        cd build
-        # Run benchmarks 5 times for stability
-        for i in 1 2 3 4 5; do
-          echo "=== PR benchmark run $i/5 ==="
-          ./tests/performance-test
-          cp performance_baseline.txt pr_run_$i.txt
+        # Master gets its own worktree and build directory, so both binaries
+        # exist at once and the runs below can alternate between them.
+        git fetch --no-tags --depth=1 origin master
+        git worktree add --detach "$RUNNER_TEMP/master-src" FETCH_HEAD
+        cmake -S "$RUNNER_TEMP/master-src" -B build-master \
+          -DCMAKE_BUILD_TYPE=Release \
+          -Dbuild_tests=ON \
+          -DCMAKE_CXX_FLAGS="-DBOOST_TIMER_ENABLE_DEPRECATED -O3 -march=x86-64-v3"
+        cmake --build build-master --target performance-test -j"$(nproc)"
+
+    - name: Run benchmarks
+      run: |
+        set -euo pipefail
+        # PR and master runs alternate, and so does which one goes first, so
+        # the runner slowing down for a while affects both sides alike
+        # instead of only the one that happened to be running then.
+        runs=6
+        for i in $(seq 1 "$runs"); do
+          if [ $((i % 2)) -eq 1 ]; then order="pr master"; else order="master pr"; fi
+          for side in $order; do
+            if [ "$side" = pr ]; then dir=build; else dir=build-master; fi
+            echo "=== Benchmark run $i/$runs: $side ==="
+            (cd "$dir" && ./tests/performance-test && cp performance_baseline.txt "${side}_run_$i.txt")
+          done
         done
-        # Select minimum (best) result for each benchmark across all runs
-        python3 ../scripts/select_minimum_results.py \
-          pr_run_1.txt pr_run_2.txt pr_run_3.txt pr_run_4.txt pr_run_5.txt \
-          -o pr_results.txt \
-          --github-actions
-        echo "PR benchmark results saved to pr_results.txt"
+
+        # Each benchmark's best (minimum) time across the runs, per side
+        python3 scripts/select_minimum_results.py build/pr_run_*.txt \
+          -o build/pr_results.txt --github-actions
+        python3 scripts/select_minimum_results.py build-master/master_run_*.txt \
+          -o build-master/master_results.txt --github-actions
 
         # Run M1-M4 optimization benchmarks (verification only, not compared)
         # These ensure no crashes/regressions in M1-M4 specific optimizations
         echo "=== Running M1-M4 optimization benchmarks ==="
-        ./tests/performance-m1-m4-test
+        (cd build && ./tests/performance-m1-m4-test)
         echo "M1-M4 benchmarks completed successfully"
-
-    - name: Benchmark master branch
-      run: |
-        set -euo pipefail
-        # Copy scripts before checkout (they may not exist on master)
-        # Use GITHUB_RUN_ID for unique directory to avoid conflicts on self-hosted runners
-        cp -r scripts /tmp/benchmark_scripts_${GITHUB_RUN_ID}
-
-        # Checkout master branch
-        git fetch origin master
-        git checkout origin/master
-
-        # Rebuild with master code
-        cd build
-        rm -rf CMakeCache.txt CMakeFiles
-        cmake -DCMAKE_BUILD_TYPE=Release \
-          -Dbuild_tests=ON \
-          -DCMAKE_CXX_FLAGS="-DBOOST_TIMER_ENABLE_DEPRECATED -O3 -march=x86-64-v3" \
-          ..
-        make -j$(nproc) performance-test
-
-        # Run benchmarks 5 times on master
-        for i in 1 2 3 4 5; do
-          echo "=== Master benchmark run $i/5 ==="
-          ./tests/performance-test
-          cp performance_baseline.txt master_run_$i.txt
-        done
-
-        # Select minimum across runs (use preserved scripts)
-        python3 /tmp/benchmark_scripts_${GITHUB_RUN_ID}/select_minimum_results.py \
-          master_run_1.txt master_run_2.txt master_run_3.txt master_run_4.txt master_run_5.txt \
-          -o master_results.txt \
-          --github-actions
-        echo "Master benchmark results saved to master_results.txt"
 
     - name: Compare against master
       id: compare
@@ -171,8 +156,8 @@ jobs:
         # Run comparison and capture exit code
         # Exit 0 = pass, Exit 1 = regression detected, Exit 2 = script error
         exit_code=0
-        python3 /tmp/benchmark_scripts_${GITHUB_RUN_ID}/compare_benchmarks.py \
-          build/master_results.txt \
+        python3 scripts/compare_benchmarks.py \
+          build-master/master_results.txt \
           build/pr_results.txt \
           --threshold="${REGRESSION_THRESHOLD}" \
           --relaxed-threshold="${RELAXED_THRESHOLD}" \
@@ -194,9 +179,9 @@ jobs:
         name: benchmark-results
         path: |
           build/pr_results.txt
-          build/master_results.txt
+          build-master/master_results.txt
           build/pr_run_*.txt
-          build/master_run_*.txt
+          build-master/master_run_*.txt
           benchmark_report.txt
         retention-days: 30
 
