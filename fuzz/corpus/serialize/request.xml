@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<methodCall>
+  <methodName>test.method</methodName>
+  <params>
+    <param><value><string>test</string></value></param>
+  </params>
+</methodCall>

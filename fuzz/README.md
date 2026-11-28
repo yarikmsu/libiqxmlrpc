@@ -4,9 +4,20 @@ This directory contains fuzz targets for testing libiqxmlrpc with various fuzzin
 
 ## Fuzz Targets
 
-- **fuzz_request**: Tests XML-RPC request parsing (`parse_request`)
-- **fuzz_response**: Tests XML-RPC response parsing (`parse_response`)
-- **fuzz_http**: Tests HTTP header parsing
+- **fuzz_request**: XML-RPC request parsing (`parse_request`)
+- **fuzz_response**: XML-RPC response parsing (`parse_response`)
+- **fuzz_value**: XML-RPC `Value` type handling
+- **fuzz_serialize**: serialization round trips
+- **fuzz_dispatcher**: method dispatcher and introspection
+- **fuzz_http**: HTTP header parsing
+- **fuzz_packet**: HTTP packet streaming parser
+- **fuzz_xheaders**: `XHeaders` container operations
+- **fuzz_inet_addr**: `Inet_addr` hostname / IP parsing
+- **fuzz_num_conv**: number conversion functions
+- **fuzz_base64**: base64 decoding
+
+Seed inputs live in `corpus/<target name without fuzz_>/`, and the `*.dict`
+files hold tokens for the XML, HTTP, address and dispatcher targets.
 
 ## Running Locally
 
@@ -25,15 +36,15 @@ The easiest way to build fuzzers is using CMake presets:
 ```bash
 # Linux
 cmake --preset fuzzing
-cmake --build build-fuzz
+cmake --build --preset fuzzing
 
 # macOS (Apple Silicon) - requires: brew install llvm
 cmake --preset fuzzing-macos
-cmake --build build-fuzz
+cmake --build --preset fuzzing-macos
 
 # macOS (Intel) - requires: brew install llvm
 cmake --preset fuzzing-macos-intel
-cmake --build build-fuzz
+cmake --build --preset fuzzing-macos-intel
 
 # Run a fuzzer
 mkdir -p corpus/request
@@ -62,7 +73,7 @@ clang++ -std=c++17 -DBOOST_TIMER_ENABLE_DEPRECATED \
     fuzz/fuzz_request.cc fuzz/test_harness.cc \
     -o test_fuzz_request \
     -Lbuild/libiqxmlrpc -liqxmlrpc \
-    -lxml2 -lboost_date_time -lboost_thread -lpthread
+    -lxml2 -lpthread
 
 # Test with sample input
 echo '<?xml version="1.0"?><methodCall><methodName>test</methodName></methodCall>' | \
@@ -76,11 +87,11 @@ mkdir build-fuzz && cd build-fuzz
 cmake .. \
     -DCMAKE_C_COMPILER=clang \
     -DCMAKE_CXX_COMPILER=clang++ \
-    -DCMAKE_CXX_FLAGS="-fsanitize=fuzzer-no-link,address -DBOOST_TIMER_ENABLE_DEPRECATED" \
+    -DCMAKE_CXX_FLAGS="-fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=undefined -DBOOST_TIMER_ENABLE_DEPRECATED" \
     -DLIB_FUZZING_ENGINE="-fsanitize=fuzzer" \
     -Dbuild_fuzzers=ON
 
-make -j$(nproc)
+make -j$(nproc) fuzzers
 
 # Run a fuzzer
 ./fuzz/fuzz_request corpus_dir/
@@ -95,11 +106,11 @@ mkdir build-fuzz && cd build-fuzz
 cmake .. \
     -DCMAKE_C_COMPILER=/opt/homebrew/opt/llvm/bin/clang \
     -DCMAKE_CXX_COMPILER=/opt/homebrew/opt/llvm/bin/clang++ \
-    -DCMAKE_CXX_FLAGS="-fsanitize=fuzzer-no-link,address -DBOOST_TIMER_ENABLE_DEPRECATED" \
+    -DCMAKE_CXX_FLAGS="-fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=undefined -DBOOST_TIMER_ENABLE_DEPRECATED" \
     -DLIB_FUZZING_ENGINE="-fsanitize=fuzzer" \
     -Dbuild_fuzzers=ON
 
-make -j$(nproc)
+make -j$(nproc) fuzzers
 ```
 
 ### Creating a Seed Corpus
@@ -112,26 +123,39 @@ echo '<?xml version="1.0"?><methodCall><methodName>test</methodName></methodCall
 ./fuzz/fuzz_request corpus_request/
 ```
 
-## OSS-Fuzz Integration
+## Continuous Fuzzing (ClusterFuzzLite)
 
-This project is integrated with [OSS-Fuzz](https://github.com/google/oss-fuzz).
+All fuzz targets run under [ClusterFuzzLite](https://google.github.io/clusterfuzzlite/)
+in GitHub Actions. The build lives in `.clusterfuzzlite/` (`Dockerfile`,
+`build.sh`, `project.yaml`) and uses this directory's CMake rules, corpora and
+dictionaries.
 
-The following files are used for OSS-Fuzz integration:
-- `Dockerfile`: Build environment for OSS-Fuzz
-- `build.sh`: Build script for compiling fuzz targets
-- `project.yaml`: Project metadata for OSS-Fuzz
+| Workflow | When | What |
+|----------|------|------|
+| `cflite_pr.yml` | Every PR | 5 min of fuzzing with ASan and UBSan; fails on new crashes |
+| `cflite_build.yml` | Push to master | Builds master so PR fuzzing ignores crashes master already has |
+| `cflite_batch.yml` | Daily | 1 h each with ASan, UBSan and MSan, one sanitizer per run; grows the corpus |
+| `cflite_cron.yml` | Daily | Corpus pruning and a coverage report |
 
-To test the OSS-Fuzz build locally:
+Crash inputs, corpora and coverage reports are uploaded as workflow artifacts.
+ClusterFuzzLite names corpus and crash artifacts after the fuzz target only
+(`cifuzz-corpus-<target>`, `crashes-<target>`), and a name can be used once
+per workflow run. So batch fuzzing runs each sanitizer in its own workflow
+run, and PR fuzzing also uploads its crash inputs as
+`pr-crashes-<sanitizer>`. Batch fuzzing and corpus pruning both replace the
+corpus, so they share a concurrency group: one waits while the other runs.
+
+To reproduce the ClusterFuzzLite build locally (needs Docker):
 
 ```bash
-# Clone OSS-Fuzz
-git clone https://github.com/google/oss-fuzz.git
-cd oss-fuzz
+docker build -t libiqxmlrpc-cflite -f .clusterfuzzlite/Dockerfile .
+mkdir -p out
+docker run --rm -e SANITIZER=address -e FUZZING_LANGUAGE=c++ \
+    -v "$PWD/out:/out" libiqxmlrpc-cflite compile
 
-# Build the project
-python infra/helper.py build_image libiqxmlrpc
-python infra/helper.py build_fuzzers libiqxmlrpc
-
-# Run a fuzzer
-python infra/helper.py run_fuzzer libiqxmlrpc fuzz_request
+# Run a fuzzer with its seed corpus and dictionary
+docker run --rm -e SANITIZER=address -e FUZZING_LANGUAGE=c++ \
+    -e RUN_FUZZER_MODE=interactive -e HELPER=True \
+    -v "$PWD/out:/out" gcr.io/oss-fuzz-base/base-runner \
+    run_fuzzer fuzz_request -max_total_time=60
 ```

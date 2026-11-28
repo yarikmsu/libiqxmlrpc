@@ -6,8 +6,10 @@
 
 #include "fuzz_common.h"
 #include "libiqxmlrpc/num_conv.h"
+#include <cmath>
 #include <cstdint>
 #include <cstddef>
+#include <cstring>
 #include <string>
 #include <limits>
 

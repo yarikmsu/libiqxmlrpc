@@ -26,7 +26,9 @@ make perf-test                                     # Run benchmarks
 
 PRs must pass: ubuntu-24.04, ubi8, macos | ASan/UBSan | TSan | Valgrind | Fuzz | coverage | cppcheck | clang-tidy | CodeQL | Benchmark
 
-Additional (non-blocking): Coverity Scan - weekly deep static analysis, results reviewed periodically
+Also on PRs: ClusterFuzzLite PR fuzzing (ASan + UBSan, `.clusterfuzzlite/`)
+
+Additional (non-blocking): Coverity Scan - weekly deep static analysis, results reviewed periodically; ClusterFuzzLite daily batch fuzzing, corpus pruning and coverage
 
 Note: Benchmark CI detects performance regressions >20% by comparing PR against master branch in the same CI environment.
 

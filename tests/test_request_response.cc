@@ -1411,4 +1411,165 @@ BOOST_AUTO_TEST_CASE(content_view_multiple_calls)
 
 BOOST_AUTO_TEST_SUITE_END()
 
+//=============================================================================
+// XmlBuilder error handling
+//=============================================================================
+
+#include <climits>
+#include <libxml/xmlmemory.h>
+
+namespace {
+
+// Apple's libxml2 marks the memory hooks deprecated (since macOS 15.4).
+// They still exist, and the test only needs them while it runs.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+
+// libxml2's own allocator, and how many more allocations may succeed
+struct LibxmlAllocState {
+  xmlFreeFunc free;
+  xmlMallocFunc malloc;
+  xmlReallocFunc realloc;
+  xmlStrdupFunc strdup;
+  long allowed;
+  long calls;
+};
+LibxmlAllocState g_alloc;
+
+bool
+allocAllowed()
+{
+  return g_alloc.calls++ < g_alloc.allowed;
+}
+
+void*
+limitedMalloc(size_t size)
+{
+  return allocAllowed() ? g_alloc.malloc(size) : nullptr;
+}
+
+void*
+limitedRealloc(void* mem, size_t size)
+{
+  return allocAllowed() ? g_alloc.realloc(mem, size) : nullptr;
+}
+
+char*
+limitedStrdup(const char* str)
+{
+  return allocAllowed() ? g_alloc.strdup(str) : nullptr;
+}
+
+// While it exists, libxml2's allocations fail once `allowed` of them have
+// succeeded. calls() counts the allocations libxml2 asked for. If libxml2
+// won't hand over its allocator, nothing is changed and calls() stays 0.
+class LibxmlAllocLimit {
+public:
+  explicit LibxmlAllocLimit(long allowed)
+  {
+    g_alloc.allowed = allowed;
+    g_alloc.calls = 0;
+    if (xmlMemGet(&g_alloc.free, &g_alloc.malloc, &g_alloc.realloc, &g_alloc.strdup) != 0
+        || !g_alloc.free || !g_alloc.malloc || !g_alloc.realloc || !g_alloc.strdup)
+      return;
+    installed_ = xmlMemSetup(g_alloc.free, limitedMalloc, limitedRealloc, limitedStrdup) == 0;
+  }
+
+  ~LibxmlAllocLimit()
+  {
+    if (installed_)
+      xmlMemSetup(g_alloc.free, g_alloc.malloc, g_alloc.realloc, g_alloc.strdup);
+  }
+
+  LibxmlAllocLimit(const LibxmlAllocLimit&) = delete;
+  LibxmlAllocLimit& operator=(const LibxmlAllocLimit&) = delete;
+
+  long
+  calls() const { return g_alloc.calls; }
+
+private:
+  bool installed_ = false;
+};
+
+#pragma GCC diagnostic pop
+
+struct FinishResult {
+  bool stop_failed = false;
+  bool content_failed = false;
+  std::string content{};
+  long allocs = 0;
+};
+
+// Builds about 20 KB of XML, so libxml2 has to grow its buffers, and finishes
+// it the way request.cc and response.cc do: stop() while the root element is
+// still open, then content() or content_view(). From stop() on, libxml2 may
+// make only `allowed` allocations. The content is read even after stop()
+// failed, because it must not then come back as part of the document.
+FinishResult
+buildAndFinish(bool use_view, long allowed)
+{
+  FinishResult r;
+  iqxmlrpc::XmlBuilder builder;
+  iqxmlrpc::XmlBuilder::Node root(builder, "root");
+  for (int i = 0; i < 20; ++i) {
+    iqxmlrpc::XmlBuilder::Node item(builder, "item");
+    item.set_textdata(std::string(1000, static_cast<char>('a' + i)));
+  }
+
+  LibxmlAllocLimit limit(allowed);
+  try {
+    builder.stop();
+  } catch (const iqxmlrpc::XmlBuild_error&) {
+    r.stop_failed = true;
+  }
+  try {
+    r.content = use_view ? std::string(builder.content_view()) : builder.content();
+  } catch (const iqxmlrpc::XmlBuild_error&) {
+    r.content_failed = true;
+  }
+  r.allocs = limit.calls();
+  return r;
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_SUITE(xml_builder_error_tests)
+
+// If libxml2 runs out of memory while stop() and content() or content_view()
+// finish the document, XmlBuilder must throw XmlBuild_error rather than return
+// the document with its end missing. Each run fails a different one of the
+// allocations those calls make.
+BOOST_AUTO_TEST_CASE(out_of_memory_while_finishing_is_reported)
+{
+  for (bool use_view : {false, true}) {
+    const char* accessor = use_view ? "content_view()" : "content()";
+    const FinishResult full = buildAndFinish(use_view, LONG_MAX);
+    BOOST_REQUIRE(!full.stop_failed && !full.content_failed);
+    BOOST_TEST_MESSAGE("stop() and " << accessor << " make " << full.allocs
+                       << " allocations");
+
+    int reported = 0;
+    for (long allowed = 0; allowed < full.allocs; ++allowed) {
+      const FinishResult r = buildAndFinish(use_view, allowed);
+      if (r.stop_failed || r.content_failed)
+        ++reported;
+      BOOST_CHECK_MESSAGE(!r.stop_failed || r.content_failed,
+          "allocation " << allowed + 1 << " of " << full.allocs << " failed: "
+          "stop() threw, but " << accessor << " still returned "
+          << r.content.size() << " bytes");
+      BOOST_CHECK_MESSAGE(r.stop_failed || r.content_failed || r.content == full.content,
+          "allocation " << allowed + 1 << " of " << full.allocs << " failed: "
+          << accessor << " returned " << r.content.size() << " of "
+          << full.content.size() << " bytes and no error");
+    }
+    // Some libxml2 versions have room left in their buffers and allocate
+    // nothing here, or don't let the test replace their allocator. Then there
+    // is nothing to fail.
+    if (full.allocs > 0)
+      BOOST_CHECK_GT(reported, 0);
+  }
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
 // vim:ts=2:sw=2:et

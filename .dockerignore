@@ -1,0 +1,11 @@
+# .clusterfuzzlite/Dockerfile copies the whole repository into the image.
+# Keep local build output out of it: fuzzer binaries in out/ (fuzz/README.md)
+# and build directories. An in-source build also leaves generated config.h and
+# version.h next to the sources, where they would shadow the build's own copies.
+out/
+build/
+build-*/
+**/CMakeCache.txt
+**/CMakeFiles/
+libiqxmlrpc/config.h
+libiqxmlrpc/version.h

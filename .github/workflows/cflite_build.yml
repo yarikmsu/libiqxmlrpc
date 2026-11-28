@@ -1,0 +1,30 @@
+# Builds master's fuzzers so PR fuzzing (cflite_pr.yml) can tell new crashes
+# from ones that already exist on master.
+name: ClusterFuzzLite continuous builds
+
+on:
+  push:
+    branches: [ master ]
+
+permissions: read-all
+
+jobs:
+  Build:
+    name: Build (${{ matrix.sanitizer }})
+    runs-on: ubuntu-latest
+    concurrency:
+      group: ${{ github.workflow }}-${{ matrix.sanitizer }}-${{ github.ref }}
+      cancel-in-progress: true
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer:
+          - address
+          - undefined
+    steps:
+    - name: Build fuzzers (${{ matrix.sanitizer }})
+      uses: google/clusterfuzzlite/actions/build_fuzzers@v1
+      with:
+        language: c++
+        sanitizer: ${{ matrix.sanitizer }}
+        upload-build: true
