@@ -8,6 +8,7 @@ coverage:
       default:
         target: auto
         threshold: 1%
+        informational: true
         paths:
           - "libiqxmlrpc/**"  # Only count library code for project coverage
     patch:
@@ -18,26 +19,9 @@ coverage:
           - "libiqxmlrpc/**"  # Only count library code for patch coverage
 
 comment:
-  layout: "reach, diff, flags, files"
+  layout: "reach, diff, files"
   behavior: default
   require_changes: false
   require_base: false
   require_head: true
   hide_project_coverage: false
-
-flag_management:
-  default_rules:
-    carryforward: true
-    statuses:
-      - type: project
-        target: auto
-        threshold: 1%
-      - type: patch
-        target: auto
-        informational: true
-
-flags:
-  unittests:
-    paths:
-      - libiqxmlrpc/
-    carryforward: true

@@ -11,39 +11,61 @@
 - **Lines:** 95%
 - **Branches:** 60%
 
-These targets are lcov's `lines` and `branches` numbers, which the CI
-coverage job prints under "Coverage Summary". They are not the percentage
-that Codecov shows.
+These are goals, and no CI check enforces them. They are lcov's `lines` and
+`branches` numbers, which the CI coverage job prints under "Coverage
+Summary" (November 2026: lines 92.0%, branches 76.0%). They are not the
+percentage that Codecov shows.
+
+The branch number counts only branches on source lines that contain a
+condition (`if`, a loop, `?:`, `&&`, `||`). The job captures with
+`--filter branch`, which leaves out the hidden branch that the compiler adds
+to every call that may throw. A line with both a condition and such a call
+keeps all of its branches.
 
 ## Configuration
 
-The CI coverage job uploads only `coverage.info` to Codecov, after
-`lcov --remove` has taken out tests and system headers. `codecov.yml` adds:
-- Test files (`tests/**`) are excluded from coverage metrics
-- Only `libiqxmlrpc/**` counts toward coverage totals
+The CI coverage job uploads only `coverage.info` to Codecov, so the Codecov
+totals contain what that file contains: `lcov --remove` takes out tests,
+system headers and Boost. `codecov.yml` adds:
+- Test files (`tests/**`) are ignored
+- The `codecov/patch` check counts only changes under `libiqxmlrpc/**`
 
 Codecov counts a line as covered only when every branch on it was taken.
 A line that ran with a branch not taken is "partial" and counts as missing,
 so the Codecov percentage is lower than lcov's line coverage. Hits plus
 partials is the share of lines that ran.
 
-Codecov posts only the informational `codecov/patch` check. The project
-status in `codecov.yml` (`threshold: 1%`) is not posted, so no check stops
-total coverage from dropping: compare the lcov summary with master's.
+Codecov posts only the informational `codecov/patch` check. `codecov.yml`
+also sets an informational project status, but Codecov does not post it on
+this repository (the cause is not known), so no check stops total coverage
+from dropping: compare the lcov summary with master's.
 
 ## Running Coverage Locally
 
+These are the commands of the CI coverage job. They need lcov 2.0 or newer.
+
 ```bash
-cd build
+mkdir -p build && cd build
 cmake .. -DENABLE_COVERAGE=ON
 make check
 
-# Generate HTML report
-lcov --capture --directory . --output-file coverage.info
-lcov --remove coverage.info '/usr/*' '*/tests/*' --output-file coverage.info
-genhtml coverage.info --output-directory coverage_html
+lcov --capture --directory . --output-file coverage.info \
+  --rc branch_coverage=1 --filter branch
+lcov --remove coverage.info '/usr/*' '*/tests/*' '*/boost/*' \
+  --output-file coverage.info --rc branch_coverage=1 --ignore-errors unused
+
+# The numbers to compare with the CI "Coverage Summary"
+lcov --summary coverage.info --rc branch_coverage=1
+
+# HTML report
+genhtml coverage.info --output-directory coverage_html --rc branch_coverage=1
 open coverage_html/index.html
 ```
+
+If lcov stops on a `mismatch`, `negative` or `gcov` error, add
+`--ignore-errors mismatch,negative,gcov` to the capture, as CI does. With
+Clang on macOS it can also stop on `inconsistent`. The numbers there differ
+from CI's, which uses GCC on Linux.
 
 ## Effective Test Patterns
 
