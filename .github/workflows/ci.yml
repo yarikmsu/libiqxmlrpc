@@ -152,6 +152,11 @@ jobs:
       with:
         token: ${{ secrets.CODECOV_TOKEN }}
         files: coverage.info
+        # Upload only the filtered report above. Without these, the action
+        # also runs gcov on every .gcda file and uploads the results,
+        # tests and system headers included.
+        disable_search: true
+        plugins: noop
         fail_ci_if_error: true
         verbose: true
 
