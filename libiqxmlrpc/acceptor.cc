@@ -2,6 +2,7 @@
 //  Copyright (C) 2011 Anton Dedov
 
 #include "acceptor.h"
+#include "accept_errors.h"
 
 #include "connection.h"
 #include "conn_factory.h"
@@ -24,6 +25,7 @@
 #endif
 
 using namespace iqnet;
+using namespace iqnet::accept_errors;
 
 namespace {
 
@@ -43,49 +45,6 @@ void close_reserve_fd( int& fd )
     ::close( fd );
 #endif
   fd = -1;
-}
-
-// accept() errors about one client, or "nothing is queued": the next
-// poll() tries again, and a warning would only be noise. Linux reports
-// network errors of the waiting connection from accept(), and accept(2)
-// says to treat them like EAGAIN; EPERM means a firewall rule refused it.
-bool transient_error( int err )
-{
-#ifndef WIN32
-  return err == EAGAIN || err == EWOULDBLOCK || err == EINTR ||
-         err == ECONNABORTED || err == EPROTO || err == EPERM ||
-         err == ENETDOWN || err == ENETUNREACH || err == EHOSTDOWN ||
-         err == EHOSTUNREACH || err == ENOPROTOOPT || err == EOPNOTSUPP
-#ifdef ENONET
-         || err == ENONET
-#endif
-         ;
-#else
-  return err == WSAEWOULDBLOCK || err == WSAEINTR || err == WSAECONNRESET;
-#endif
-}
-
-// accept() errors of the listening socket itself. No client causes them,
-// and they do not go away, so they stop the server.
-bool listener_error( int err )
-{
-#ifndef WIN32
-  return err == EBADF || err == ENOTSOCK || err == EINVAL || err == EFAULT;
-#else
-  return err == WSAENOTSOCK || err == WSAEINVAL || err == WSAEFAULT ||
-         err == WSANOTINITIALISED;
-#endif
-}
-
-// Errors that freeing one descriptor can fix. Not ENOBUFS or ENOMEM:
-// a free descriptor gives no memory, and it would drop a client for nothing.
-bool out_of_descriptors( int err )
-{
-#ifndef WIN32
-  return err == EMFILE || err == ENFILE;
-#else
-  return err == WSAEMFILE;
-#endif
 }
 
 // Returns false when the firewall denies the peer; then the socket has

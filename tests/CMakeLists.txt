@@ -44,6 +44,9 @@ iqxmlrpc_test(value-types-extended-test test_value_types_extended.cc)
 iqxmlrpc_test(method-dispatch-test test_method_dispatch.cc)
 iqxmlrpc_test(exceptions-test test_exceptions.cc)
 iqxmlrpc_test(socket-test test_socket.cc)
+if (NOT WIN32)
+	iqxmlrpc_test(accept-errors-test test_accept_errors.cc)
+endif()
 # This test replaces the global operator new, so it has its own executable.
 # The TSan runtime defines operator new too and cannot link with it; the
 # test is single-threaded, so TSan would find nothing in it anyway.

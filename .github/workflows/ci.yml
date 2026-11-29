@@ -374,7 +374,8 @@ jobs:
         #           thread-safety-test (covered by TSan), performance-test (benchmarks)
         for test in value-types-extended-test value-test parser-test http-test \
                     request-response-test method-dispatch-test xheaders-test \
-                    exceptions-test safe-math-test perf-utils-test inet-addr-test; do
+                    exceptions-test safe-math-test perf-utils-test inet-addr-test \
+                    accept-errors-test; do
           echo "=== Running Valgrind on $test ==="
           valgrind --track-origins=yes \
                    --leak-check=full \

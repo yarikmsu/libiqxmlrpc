@@ -73,6 +73,7 @@ set(PUBLIC_HEADERS
 )
 
 set(PRIVATE_HEADERS
+  accept_errors.h
   parser2.h
   value_parser.h
   request_parser.h
