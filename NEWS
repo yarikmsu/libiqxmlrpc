@@ -47,6 +47,10 @@ Look into ChangeLog file for full list of changes.
       stopped listening.
     * Server::work() no longer leaks the listening socket when it fails to
       start (for example, "Address already in use").
+    * Server::work() can be called again after it threw, for example on
+      an error of the listening socket. It now closes that socket on the
+      way out, and the next call listens on a new one. Before, the next
+      call kept the broken socket and threw again at once.
     * A Server now closes and frees the connections that are still open
       when it is destroyed, and releases their firewall slots. Before,
       they leaked with their sockets. Server::work() still leaves them

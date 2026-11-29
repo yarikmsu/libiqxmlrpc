@@ -509,23 +509,37 @@ void Server::work()
     }
   }
 
+  // Runs also when an exception leaves the loop, for example a listener
+  // error: a later work() must then listen on a new socket, not on the
+  // broken one.
+  auto stop_listening = [this] {
+    // Lock to prevent race with set_firewall() accessing acceptor
+    {
+      std::lock_guard<std::mutex> lock(impl->acceptor_mutex);
+      impl->acceptor.reset();
+    }
+    impl->exit_flag = false;
+  };
+
   // handle_events() returns false when it timed out, or when the reactor
   // has no handlers. The second never happens here, because the
   // interrupter stays registered. So the loop ignores the result and runs
   // until set_exit_flag(); before, the first timeout ended work().
-  while (!impl->exit_flag)
+  try {
+    while (!impl->exit_flag)
+    {
+      (void)get_reactor()->handle_events(poll_timeout_ms());
+      check_idle_timeouts();
+      check_discard_timeouts();
+    }
+  }
+  catch( ... )
   {
-    (void)get_reactor()->handle_events(poll_timeout_ms());
-    check_idle_timeouts();
-    check_discard_timeouts();
+    stop_listening();
+    throw;
   }
 
-  // Lock to prevent race with set_firewall() accessing acceptor
-  {
-    std::lock_guard<std::mutex> lock(impl->acceptor_mutex);
-    impl->acceptor.reset();
-  }
-  impl->exit_flag = false;
+  stop_listening();
 }
 
 iqnet::Accepted_conn_factory* Server::get_conn_factory()

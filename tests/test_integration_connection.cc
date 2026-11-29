@@ -932,6 +932,135 @@ BOOST_AUTO_TEST_CASE(server_logs_acceptor_warnings)
 }
 #endif
 
+#ifndef _WIN32
+namespace {
+
+// The listening socket of a Server, found by its port: the Server keeps
+// its Acceptor private. Call it before a client connects, because an
+// accepted socket has the same local port (macOS has no SO_ACCEPTCONN
+// to tell them apart). Returns -1 when no such socket exists yet.
+int find_listener(int port)
+{
+  rlimit limit{};
+  BOOST_REQUIRE_EQUAL(::getrlimit(RLIMIT_NOFILE, &limit), 0);
+  const int max_fd = static_cast<int>(std::min<rlim_t>(limit.rlim_cur, 65536));
+  for (int fd = 0; fd < max_fd; ++fd) {
+    sockaddr_in addr{};
+    socklen_t len = sizeof(addr);
+    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) == 0 &&
+        addr.sin_family == AF_INET && ntohs(addr.sin_port) == port)
+      return fd;
+  }
+  return -1;
+}
+
+// Puts the read end of a pipe with one unread byte where the listening
+// socket was. poll() reports it readable on every platform (it may report
+// POLLNVAL for /dev/null), and accept() fails with ENOTSOCK.
+void break_listener_fd(int fd)
+{
+  int ends[2];
+  BOOST_REQUIRE_EQUAL(::pipe(ends), 0);
+  BOOST_REQUIRE_EQUAL(::write(ends[1], "x", 1), 1);
+  BOOST_REQUIRE(::dup2(ends[0], fd) >= 0);
+  ::close(ends[0]);
+  ::close(ends[1]);
+}
+
+// Runs Server::work() in a thread and keeps the error text it threw.
+struct Work_thread {
+  Server& server;
+  std::atomic<bool> done{false};
+  std::string error{};
+  std::thread thread{};
+
+  explicit Work_thread(Server& s): server(s), thread([this] {
+    try {
+      server.work();
+    } catch (const std::exception& e) {
+      error = e.what();
+    }
+    done = true;
+  }) {}
+
+  // Stops work() if it still runs. Read error only after this.
+  void stop() {
+    if (!thread.joinable())
+      return;
+    if (!done) {
+      server.set_exit_flag();
+      server.interrupt();
+    }
+    thread.join();
+  }
+
+  ~Work_thread() { stop(); }
+
+  bool wait_done(std::chrono::milliseconds limit) {
+    const auto end = std::chrono::steady_clock::now() + limit;
+    while (!done && std::chrono::steady_clock::now() < end)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    return done;
+  }
+
+  Work_thread(const Work_thread&) = delete;
+  Work_thread& operator=(const Work_thread&) = delete;
+};
+
+} // namespace
+
+// A listener error leaves Server::work(), so that a supervisor can call
+// work() again. That call must listen on a new socket: before, it kept
+// the broken Acceptor and threw again at once.
+BOOST_AUTO_TEST_CASE(work_listens_again_after_listener_error)
+{
+  const int port = INTEGRATION_TEST_PORT + 781;
+  Serial_executor_factory executor;
+  Http_server server(Inet_addr("127.0.0.1", port), &executor);
+  register_user_methods(server);
+
+  {
+    Work_thread first(server);
+    int listener = -1;
+    for (int i = 0; i < 1000 && listener < 0; ++i) {
+      listener = find_listener(port);
+      if (listener < 0)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    BOOST_REQUIRE_MESSAGE(listener >= 0, "work() did not start to listen");
+    // work() builds its Acceptor under the mutex that set_firewall() takes,
+    // so this waits until the Acceptor listens and is registered. It also
+    // orders the dup2() below after the socket() call for TSan.
+    server.set_firewall(nullptr);
+    break_listener_fd(listener);
+    server.interrupt();  // poll() still waits on the old socket
+    BOOST_REQUIRE_MESSAGE(first.wait_done(std::chrono::seconds(5)),
+                          "work() did not stop on a listener error");
+    first.stop();
+    // "accept()": the error came from the event loop. A break that lands
+    // between bind() and listen() fails in the Acceptor's constructor,
+    // and then no Acceptor is kept, so the test would prove nothing.
+    BOOST_CHECK_MESSAGE(first.error.find("accept()") != std::string::npos &&
+                        first.error.find(std::strerror(ENOTSOCK)) != std::string::npos,
+                        "unexpected error: " << first.error);
+  }
+
+  Work_thread second(server);
+  bool served = false;
+  for (int i = 0; i < 100 && !served && !second.done; ++i) {
+    try {
+      Client<Http_client_connection> client(Inet_addr("127.0.0.1", port));
+      served = client.execute("echo", Value("again")).value().get_string() == "again";
+    } catch (const std::exception&) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+  }
+  second.stop();
+  BOOST_CHECK_MESSAGE(served, "the second work() served no client");
+  BOOST_CHECK_MESSAGE(second.error.empty(), "the second work() threw: " << second.error);
+}
+#endif
+
 BOOST_AUTO_TEST_SUITE_END()
 
 //=============================================================================
