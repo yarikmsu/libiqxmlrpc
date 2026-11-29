@@ -123,7 +123,12 @@ void Acceptor::set_error_log( Error_log log )
 
 // Clients can cause warnings, so each kind is written at most once per
 // second. Each kind has its own limit, so one kind does not hide another.
-void Acceptor::warn( Warning kind, const std::string& text )
+// The text is built only when the warning is written. Building and
+// logging it need memory, which may be what ran out; a warning that
+// cannot be written must not stop the server. Then only a fixed line goes
+// to stderr: fputs() of a literal to unbuffered stderr does not allocate.
+template <class Make_text>
+void Acceptor::warn( Warning kind, Make_text make_text ) noexcept
 {
   const auto now = std::chrono::steady_clock::now();
   Time& last = last_warning_[kind];
@@ -131,10 +136,17 @@ void Acceptor::warn( Warning kind, const std::string& text )
     return;
   last = now;
 
-  if( error_log_ )
-    error_log_( text );
-  else
-    (void)std::fprintf( stderr, "iqxmlrpc: WARNING: %s\n", text.c_str() );
+  try {
+    const std::string text = make_text();
+    if( error_log_ )
+      error_log_( text );
+    else
+      (void)std::fprintf( stderr, "iqxmlrpc: WARNING: %s\n", text.c_str() );
+  }
+  catch( ... )
+  {
+    (void)std::fputs( "iqxmlrpc: WARNING: a warning was lost (out of memory or log error)\n", stderr );
+  }
 }
 
 
@@ -181,11 +193,15 @@ void Acceptor::accept()
   }
   catch( const std::exception& e )
   {
-    warn( SETUP_FAILED, std::string( "failed to accept a connection: " ) + e.what() );
+    warn( SETUP_FAILED, [&e] {
+      return std::string( "failed to accept a connection: " ) + e.what();
+    } );
   }
   catch( ... )
   {
-    warn( SETUP_FAILED, "failed to accept a connection: unknown exception" );
+    warn( SETUP_FAILED, [] {
+      return std::string( "failed to accept a connection: unknown exception" );
+    } );
   }
 }
 
@@ -229,14 +245,18 @@ void Acceptor::accept_failed( int err )
     const int shed_err = shed_one_connection();
     if( !shed_err )
     {
-      warn( DROPPED_CONNECTION, "out of file descriptors, dropped an incoming connection" );
+      warn( DROPPED_CONNECTION, [] {
+        return std::string( "out of file descriptors, dropped an incoming connection" );
+      } );
       return;
     }
     // Nothing is queued any more, so poll() does not report it again.
     wait = !transient_error( shed_err );
   }
 
-  warn( ACCEPT_FAILED, network_error( "accept()", true, err ).what() );
+  warn( ACCEPT_FAILED, [err] {
+    return std::string( network_error( "accept()", true, err ).what() );
+  } );
   if( wait )
     std::this_thread::sleep_for( std::chrono::milliseconds( 10 ) );
 }

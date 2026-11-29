@@ -7,6 +7,7 @@
 #include <memory>
 #include <new>
 #include <poll.h>
+#include <string>
 #include <unistd.h>
 
 #include "libiqxmlrpc/acceptor.h"
@@ -18,10 +19,13 @@
 namespace {
 thread_local std::size_t fail_size = 0;
 thread_local bool fail_next = false;
+thread_local bool fail_all = false;  // memory stays short, as under ulimit -v
 } // namespace
 
 void* operator new(std::size_t size)
 {
+  if (fail_all)
+    throw std::bad_alloc();
   if (fail_next && (fail_size == 0 || fail_size == size)) {
     fail_next = false;
     throw std::bad_alloc();
@@ -221,6 +225,44 @@ BOOST_AUTO_TEST_CASE(acceptor_keeps_accepting_after_address_allocation_failure)
   BOOST_CHECK(allocation_failed);
   BOOST_REQUIRE(!threw);
   BOOST_CHECK(!terminate);
+  BOOST_CHECK_EQUAL(factory.accepted, 0);
+  BOOST_CHECK_EQUAL(lowest_free_descriptor(), before);
+
+  Scoped_socket later_client;
+  later_client.socket.connect(address);
+  wait_for_connection(acceptor.get_handler());
+  acceptor.handle_input(terminate);
+  BOOST_CHECK_EQUAL(factory.accepted, 1);
+}
+
+// When memory stays short, the warning about the failed accept() cannot
+// get memory for its text either. It must be dropped, not thrown out of
+// the reactor, which would stop the server.
+BOOST_AUTO_TEST_CASE(acceptor_survives_lasting_memory_shortage)
+{
+  std::unique_ptr<Reactor_base> reactor(iqxmlrpc::Serial_executor_factory().create_reactor());
+  Counting_factory factory;
+  Test_acceptor acceptor(loopback(), &factory, reactor.get());
+  std::string logged;
+  acceptor.set_error_log([&](const std::string& text) { logged = text; });
+  const auto address = acceptor.bound_addr();
+  Scoped_socket rejected_client;
+  rejected_client.socket.connect(address);
+  wait_for_connection(acceptor.get_handler());
+  const int before = lowest_free_descriptor();
+
+  bool terminate = false;
+  bool threw = false;
+  fail_all = true;
+  try {
+    acceptor.handle_input(terminate);
+  } catch (...) {
+    threw = true;
+  }
+  fail_all = false;
+
+  BOOST_REQUIRE(!threw);
+  BOOST_CHECK(logged.empty());
   BOOST_CHECK_EQUAL(factory.accepted, 0);
   BOOST_CHECK_EQUAL(lowest_free_descriptor(), before);
 

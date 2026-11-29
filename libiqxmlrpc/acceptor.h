@@ -75,7 +75,9 @@ private:
   void start_connection( Socket& );
   void accept_failed( int err );
   int shed_one_connection();
-  void warn( Warning, const std::string& );
+  //! Writes the text that make_text() returns. Defined in acceptor.cc.
+  template <class Make_text>
+  void warn( Warning, Make_text make_text ) noexcept;
 };
 
 } // namespace iqnet
