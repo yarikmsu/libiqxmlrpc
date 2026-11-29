@@ -4,10 +4,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <vector>
 
 #include "server.h"
@@ -48,11 +51,15 @@ public:
   std::atomic<bool>          require_tls_for_auth_;
 
   std::atomic<int64_t> idle_timeout_ms{0};
+  std::atomic<int64_t> discard_timeout_ms{30000};
 
   // Mutex for connections set - provides defensive synchronization.
   // Currently all access is from the reactor thread, but mutex protects
   // against future changes or API misuse.
   std::set<Server_connection*> connections;
+  // Connections that drop input after an error reply, with the time when
+  // the server closes them. Also guarded by connections_mutex.
+  std::map<Server_connection*, std::chrono::steady_clock::time_point> discard_deadlines;
   mutable std::mutex connections_mutex;
 
   // Mutex for acceptor - protects against race between set_firewall()
@@ -80,7 +87,9 @@ public:
       auth_plugin(nullptr),
       require_tls_for_auth_(false),
       idle_timeout_ms(0),
+      discard_timeout_ms(30000),
       connections(),
+      discard_deadlines(),
       connections_mutex(),
       acceptor_mutex(),
       log_mutex()
@@ -104,6 +113,11 @@ Server::~Server()
 {
   // Wait for in-flight pool executors to finish before destroying Server state.
   impl->exec_factory->drain();
+  // Free the connections that are still open, for example one that waits
+  // for its client after an error reply. After drain() no request runs,
+  // so each of them is registered with the reactor. work() leaves them
+  // open, so that a server that calls work() again keeps them.
+  impl->reactor->finish_handlers();
   delete impl;
 }
 
@@ -219,6 +233,32 @@ std::chrono::milliseconds Server::get_idle_timeout() const
   return std::chrono::milliseconds(impl->idle_timeout_ms.load());
 }
 
+void Server::set_discard_timeout(std::chrono::milliseconds timeout)
+{
+  if (timeout.count() <= 0)
+    throw std::invalid_argument("Server::set_discard_timeout(): timeout must be positive");
+  impl->discard_timeout_ms.store(timeout.count());
+}
+
+std::chrono::milliseconds Server::get_discard_timeout() const
+{
+  return std::chrono::milliseconds(impl->discard_timeout_ms.load());
+}
+
+void Server::start_discard_timer(Server_connection* conn)
+{
+  using Clock = std::chrono::steady_clock;
+  const auto now = Clock::now();
+  const auto timeout = get_discard_timeout();
+  // A timeout too large for the clock would overflow into the past, and
+  // the connection would close at once. Such a timeout means "never".
+  const auto room = std::chrono::duration_cast<std::chrono::milliseconds>(
+      Clock::time_point::max() - now);
+  const auto deadline = timeout < room ? now + timeout : Clock::time_point::max();
+  std::lock_guard<std::mutex> lock(impl->connections_mutex);
+  impl->discard_deadlines[conn] = deadline;
+}
+
 void Server::register_connection(Server_connection* conn)
 {
   // PERFORMANCE: Only track connections when idle timeout is enabled.
@@ -255,6 +295,7 @@ void Server::unregister_connection(Server_connection* conn)
   // Note: erase() is safe even if conn is not in the set (no-op).
   std::lock_guard<std::mutex> lock(impl->connections_mutex);
   impl->connections.erase(conn);
+  impl->discard_deadlines.erase(conn);
 }
 
 void Server::log_err_msg( const std::string& msg )
@@ -420,6 +461,39 @@ void Server::check_idle_timeouts()
   }
 }
 
+// A connection that drops input after an error reply may get no more
+// input, so only this check closes it when its time is over.
+void Server::check_discard_timeouts()
+{
+  const auto now = std::chrono::steady_clock::now();
+  std::vector<Server_connection*> expired;
+  {
+    std::lock_guard<std::mutex> lock(impl->connections_mutex);
+    for (const auto& [conn, deadline] : impl->discard_deadlines)
+      if (deadline <= now)
+        expired.push_back(conn);
+  }
+
+  // No executor runs for such a connection: its request failed before
+  // dispatch. So it can be closed at once.
+  for (auto* conn : expired)
+  {
+    log_err_msg("Connection discard timeout expired for " +
+                conn->get_peer_addr().get_host_name());
+    conn->terminate_idle();
+  }
+}
+
+// While a timeout must be checked, wait for events at most 1 s, so that
+// the check runs also when no events come.
+int Server::poll_timeout_ms() const
+{
+  if (impl->idle_timeout_ms.load() > 0)
+    return 1000;
+  std::lock_guard<std::mutex> lock(impl->connections_mutex);
+  return impl->discard_deadlines.empty() ? -1 : 1000;
+}
+
 void Server::work()
 {
   // Lock to prevent race with set_firewall() accessing acceptor
@@ -429,20 +503,21 @@ void Server::work()
     {
       impl->acceptor = std::make_unique<iqnet::Acceptor>( impl->bind_addr, get_conn_factory(), get_reactor());
       impl->acceptor->set_firewall( std::atomic_load(&impl->firewall) );
+      impl->acceptor->set_error_log( [this]( const std::string& text ) {
+        log_err_msg( "Acceptor: " + text );
+      } );
     }
   }
 
-  // Use shorter poll timeout when idle timeout is enabled
-  // to ensure timely cleanup of idle connections
-  const int poll_timeout_ms = (impl->idle_timeout_ms.load() > 0) ? 1000 : -1;
-
-  for(bool have_handlers = true; have_handlers;)
+  // handle_events() returns false when it timed out, or when the reactor
+  // has no handlers. The second never happens here, because the
+  // interrupter stays registered. So the loop ignores the result and runs
+  // until set_exit_flag(); before, the first timeout ended work().
+  while (!impl->exit_flag)
   {
-    if (impl->exit_flag)
-      break;
-
-    have_handlers = get_reactor()->handle_events(poll_timeout_ms);
+    (void)get_reactor()->handle_events(poll_timeout_ms());
     check_idle_timeouts();
+    check_discard_timeouts();
   }
 
   // Lock to prevent race with set_firewall() accessing acceptor

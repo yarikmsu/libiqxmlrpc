@@ -7,6 +7,9 @@
 #include <mutex>
 #include <thread>
 
+#include <poll.h>
+#include <sys/socket.h>
+
 #include "libiqxmlrpc/libiqxmlrpc.h"
 #include "libiqxmlrpc/http_server.h"
 #include "libiqxmlrpc/http_client.h"
@@ -555,6 +558,327 @@ BOOST_FIXTURE_TEST_CASE(unsupported_content_type_strict_mode, IntegrationFixture
     // Should get 415 Unsupported Media Type
     BOOST_CHECK(response.find("415") != std::string::npos ||
                 response.find("Unsupported") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+//=============================================================================
+// Expect: 100-continue and queued replies
+//
+// While a reply is queued (a "100" or an error reply), the plain-HTTP
+// connection must not parse more input. Otherwise a second request can be
+// dispatched while the first reply is still being sent, and the reactor
+// thread and a pool thread both write Server_connection::response.
+// The data race itself shows only under ThreadSanitizer.
+//=============================================================================
+BOOST_AUTO_TEST_SUITE(expect_continue_tests)
+
+namespace {
+
+const char* const echo_call_prefix =
+    "<?xml version=\"1.0\"?><methodCall><methodName>echo</methodName>"
+    "<params><param><value><string>continue</string></value></param>"
+    "</params></methodCall>";
+
+// echo call padded with spaces after </methodCall> up to body_len bytes
+std::string echo_body(size_t body_len)
+{
+    std::string body(echo_call_prefix);
+    if (body.length() < body_len)
+        body.append(body_len - body.length(), ' ');
+    return body;
+}
+
+std::string post_headers(size_t body_len, const std::string& extra)
+{
+    return "POST /RPC2 HTTP/1.1\r\n"
+           "Host: localhost\r\n"
+           "Content-Type: text/xml\r\n" + extra +
+           "Content-Length: " + std::to_string(body_len) + "\r\n"
+           "\r\n";
+}
+
+// Full request with Expect: 100-continue, headers and body in one string.
+std::string request_with_expect(size_t body_len)
+{
+    return post_headers(body_len, "Expect: 100-continue\r\nConnection: close\r\n") +
+           echo_body(body_len);
+}
+
+void send_all(iqnet::Socket& sock, const std::string& data)
+{
+    size_t off = 0;
+    while (off < data.length())
+        off += sock.send(data.c_str() + off, data.length() - off);
+}
+
+// Appends received bytes to out until pred(out) is true, the peer closes
+// the connection, or the timeout passes. Returns false on timeout.
+template <class Pred>
+bool recv_until(iqnet::Socket& sock, std::string& out, Pred pred,
+                std::chrono::milliseconds timeout = std::chrono::seconds(5))
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    char buffer[4096];
+    while (!pred(out)) {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        if (left.count() <= 0)
+            return false;
+
+        pollfd pfd{sock.get_handler(), POLLIN, 0};
+        if (::poll(&pfd, 1, static_cast<int>(left.count())) <= 0)
+            continue;
+
+        size_t n = 0;
+        try {
+            n = sock.recv(buffer, sizeof(buffer));
+        } catch (const iqnet::network_error&) {
+            return true;  // reset by peer: treat as end of stream
+        }
+        if (n == 0)
+            return true;  // peer closed
+        out.append(buffer, n);
+    }
+    return true;
+}
+
+// Sends data and reads until the server closes the connection or 5 s pass.
+std::string send_raw_http_until_eof(const std::string& host, int port, const std::string& data)
+{
+    iqnet::Socket sock;
+    sock.connect(iqnet::Inet_addr(host, port));
+    send_all(sock, data);
+
+    std::string response;
+    recv_until(sock, response, [](const std::string&) { return false; });
+    sock.close();
+    return response;
+}
+
+size_t count_status_lines(const std::string& response)
+{
+    size_t count = 0;
+    for (size_t pos = response.find("HTTP/1."); pos != std::string::npos;
+         pos = response.find("HTTP/1.", pos + 1))
+        ++count;
+    return count;
+}
+
+bool has_full_reply(const std::string& s)
+{
+    return s.find("</methodResponse>") != std::string::npos;
+}
+
+bool has_headers(const std::string& s)
+{
+    return s.find("\r\n\r\n") != std::string::npos;
+}
+
+} // anonymous namespace
+
+// Body (70000 bytes) is larger than the 64 KB read buffer, so the first
+// read gets the headers and part of the body, and the "100" reply is
+// queued while the rest of the body is already in the socket.
+BOOST_FIXTURE_TEST_CASE(expect_continue_large_body_sends_100_first, IntegrationFixture)
+{
+    for (int threads : {1, 4}) {         // serial and pool executors
+        start_server(threads, 740 + threads);
+        for (int i = 0; i < 50; ++i) {
+            std::string resp = send_raw_http_until_eof("127.0.0.1", port_, request_with_expect(70000));
+            BOOST_CHECK_MESSAGE(resp.rfind("HTTP/1.1 100", 0) == 0,
+                                "threads=" << threads << " round=" << i);
+            BOOST_CHECK(resp.find("HTTP/1.1 200") != std::string::npos);
+            BOOST_CHECK(has_full_reply(resp));
+            BOOST_CHECK_EQUAL(count_status_lines(resp), 2u);
+        }
+        BOOST_CHECK(!server_error_);
+        stop_server();
+    }
+}
+
+// A client that waits for "100" before sending the body must get its
+// reply, and the keep-alive connection must serve a second request.
+BOOST_FIXTURE_TEST_CASE(expect_continue_then_body_keep_alive, IntegrationFixture)
+{
+    for (int threads : {1, 4}) {
+        start_server(threads, 744 + threads);
+
+        iqnet::Socket sock;
+        sock.connect(iqnet::Inet_addr("127.0.0.1", port_));
+
+        const std::string body = echo_body(0);
+        send_all(sock, post_headers(body.length(),
+                                    "Expect: 100-continue\r\nConnection: keep-alive\r\n"));
+
+        std::string resp;
+        BOOST_REQUIRE(recv_until(sock, resp, [](const std::string& s) {
+            return s.find("\r\n\r\n") != std::string::npos;
+        }));
+        BOOST_CHECK(resp.rfind("HTTP/1.1 100", 0) == 0);
+
+        send_all(sock, body);
+        BOOST_REQUIRE(recv_until(sock, resp, has_full_reply));
+        BOOST_CHECK(resp.find("HTTP/1.1 200") != std::string::npos);
+
+        // Second request on the same connection, without Expect
+        std::string second;
+        send_all(sock, post_headers(body.length(), "Connection: keep-alive\r\n") + body);
+        BOOST_REQUIRE(recv_until(sock, second, has_full_reply));
+        BOOST_CHECK(second.rfind("HTTP/1.1 200", 0) == 0);
+
+        sock.close();
+        BOOST_CHECK(!server_error_);
+        stop_server();
+    }
+}
+
+// Each request with Expect: 100-continue must get a "100", also the second
+// one on a keep-alive connection. A client that gets none waits before it
+// sends the body (curl: 1 s), or forever.
+BOOST_FIXTURE_TEST_CASE(expect_continue_twice_on_keep_alive, IntegrationFixture)
+{
+    start_server(1, 752);
+
+    iqnet::Socket sock;
+    sock.connect(iqnet::Inet_addr("127.0.0.1", port_));
+
+    const std::string body = echo_body(0);
+    const std::string headers = post_headers(
+        body.length(), "Expect: 100-continue\r\nConnection: keep-alive\r\n");
+
+    for (int i = 0; i < 2; ++i) {
+        send_all(sock, headers);
+        std::string resp;
+        const bool got_reply = recv_until(sock, resp, [](const std::string& s) {
+            return s.find("\r\n\r\n") != std::string::npos;
+        }, std::chrono::seconds(2));
+        BOOST_CHECK_MESSAGE(got_reply && resp.rfind("HTTP/1.1 100", 0) == 0,
+                            "request " << i << " got no 100: " << resp.substr(0, 40));
+
+        send_all(sock, body);
+        std::string reply;
+        BOOST_CHECK(recv_until(sock, reply, has_full_reply));
+        BOOST_CHECK(reply.rfind("HTTP/1.1 200", 0) == 0);
+    }
+
+    sock.close();
+    BOOST_CHECK(!server_error_);
+}
+
+// After a bad header the server queues a 400 reply. It must not parse
+// on: here the next read completes a valid header out of the stale
+// header text, which would dispatch a second request and replace the 400.
+// The first 65536 bytes (one read) end inside the padding of the bad request.
+BOOST_FIXTURE_TEST_CASE(bad_header_gets_one_400_then_close, IntegrationFixture)
+{
+    for (int threads : {1, 4}) {
+        start_server(threads, 748 + threads);
+
+        std::string data = "POST /RPC2 HTTP/1.0\r\nbad\r\n\r\n";
+        data.append(65536 - data.length(), ' ');
+        data += ": x\r\nContent-Type: text/xml\r\nContent-Length: 0\r\n\r\n";
+
+        std::string resp = send_raw_http_until_eof("127.0.0.1", port_, data);
+        BOOST_CHECK_MESSAGE(resp.rfind("HTTP/1.1 400", 0) == 0 ||
+                            resp.rfind("HTTP/1.0 400", 0) == 0,
+                            "threads=" << threads << " reply: " << resp.substr(0, 40));
+        BOOST_CHECK_EQUAL(count_status_lines(resp), 1u);
+
+        BOOST_CHECK(!server_error_);
+        stop_server();
+    }
+}
+
+// A client that sends a body over the size limit must get the 413 reply,
+// as before the fix for queued replies. Closing with unread data resets
+// the connection: a client that sends the whole request before it reads
+// (as this one does) then fails in send() and never sees the reply.
+BOOST_FIXTURE_TEST_CASE(too_large_request_gets_413_not_a_reset, IntegrationFixture)
+{
+    for (int threads : {1, 4}) {
+        start_server(threads, 756 + threads);
+        server().set_max_request_sz(10000);
+
+        auto client = create_client();
+        BOOST_CHECK_EXCEPTION(
+            client->execute("echo", Value(std::string(4 * 1024 * 1024, 'x'))),
+            http::Error_response,
+            [](const http::Error_response& e) { return e.response_header()->code() == 413; });
+
+        BOOST_CHECK(!server_error_);
+        stop_server();
+    }
+}
+
+// A client that sends its request and then half-closes (nc -N, or
+// shutdown() after the last write) must get the error reply. The server
+// must not see the end of input before it has sent the reply.
+BOOST_FIXTURE_TEST_CASE(half_closed_client_gets_400, IntegrationFixture)
+{
+    for (int threads : {1, 4}) {
+        start_server(threads, 767 + threads);
+
+        iqnet::Socket sock;
+        sock.connect(iqnet::Inet_addr("127.0.0.1", port_));
+        send_all(sock, "POST /RPC2 HTTP/1.0\r\nbad\r\n\r\n");
+        ::shutdown(sock.get_handler(), SHUT_WR);
+
+        std::string resp;
+        recv_until(sock, resp, [](const std::string&) { return false; });
+        BOOST_CHECK_MESSAGE(resp.find(" 400 ") != std::string::npos,
+                            "threads=" << threads << " reply: " << resp.substr(0, 40));
+
+        sock.close();
+        BOOST_CHECK(!server_error_);
+        stop_server();
+    }
+}
+
+// A client that keeps sending a body over the size limit, and reads while
+// it sends (as curl does), must get the 413 at once, not when the discard
+// timeout ends. Input that is always waiting must not hold the reply back.
+BOOST_FIXTURE_TEST_CASE(streaming_client_gets_413_while_sending, IntegrationFixture)
+{
+    for (int threads : {1, 4}) {
+        start_server(threads, 772 + threads);
+        server().set_max_request_sz(10000);
+
+        iqnet::Socket sock;
+        sock.connect(iqnet::Inet_addr("127.0.0.1", port_));
+        // The 413 comes from the Content-Length header. The body follows the
+        // headers without a gap, so input is waiting at every poll after it.
+        std::atomic<bool> stop_sending{false};
+        const std::string chunk(256 * 1024, 'x');
+        auto send_body = [&] {
+            try {
+                while (!stop_sending)
+                    send_all(sock, chunk);
+            } catch (const iqnet::network_error&) {
+                // The server closed the connection.
+            }
+        };
+        std::vector<std::thread> senders;
+        senders.emplace_back([&] {
+            send_all(sock, post_headers(1024 * 1024 * 1024, "Connection: close\r\n") + chunk);
+            send_body();
+        });
+        for (int i = 0; i < 3; ++i)
+            senders.emplace_back(send_body);
+
+        std::string resp;
+        const bool got_reply = recv_until(sock, resp, has_headers, std::chrono::seconds(3));
+        stop_sending = true;
+        for (auto& t : senders)
+            t.join();
+
+        BOOST_CHECK_MESSAGE(got_reply && resp.find(" 413 ") != std::string::npos,
+                            "threads=" << threads << " reply: " << resp.substr(0, 40));
+
+        sock.close();
+        BOOST_CHECK(!server_error_);
+        stop_server();
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

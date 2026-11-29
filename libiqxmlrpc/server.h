@@ -100,11 +100,27 @@ public:
   void set_idle_timeout(std::chrono::milliseconds timeout);
   std::chrono::milliseconds get_idle_timeout() const;
 
+  //! Set how long the server waits for the client after an error reply.
+  //! After an error reply (such as 400 or 413), the HTTP server reads and
+  //! drops the rest of the request until the client closes the connection,
+  //! so that the client gets the reply and not a reset. When this time
+  //! passes first, the server closes the connection. Default: 30 s.
+  //! The server checks this time about once per second, so a connection
+  //! may close up to 1 s late. A value too large for the clock, such as
+  //! std::chrono::milliseconds::max(), waits until the client closes.
+  //! Throws std::invalid_argument when the timeout is not positive.
+  void set_discard_timeout(std::chrono::milliseconds timeout);
+  std::chrono::milliseconds get_discard_timeout() const;
+
   //! Register a connection for idle timeout tracking.
   void register_connection(Server_connection* conn);
 
   //! Unregister a connection from idle timeout tracking.
   void unregister_connection(Server_connection* conn);
+
+  //! Close the connection when the discard timeout passes, unless it
+  //! closes first. Called by a connection after its error reply.
+  void start_discard_timer(Server_connection* conn);
   /*! \} */
 
   //! \name Run/stop server
@@ -131,7 +147,9 @@ protected:
   iqnet::Accepted_conn_factory* get_conn_factory();
 
 private:
+  int poll_timeout_ms() const;
   void check_idle_timeouts();
+  void check_discard_timeouts();
 
   class Impl;
   Impl *impl;

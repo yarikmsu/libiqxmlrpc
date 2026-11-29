@@ -123,6 +123,11 @@ public:
   //! \return true if any handle was invoked, false on timeout.
   /*! Throws Reactor::No_handlers when no one handler has been registered. */
   virtual bool handle_events( Timeout ms = -1 ) = 0;
+
+  //! Unregister every handler that is not a stopper, and call its finish().
+  //! Server's destructor calls it, so that the connections still open are
+  //! closed and freed. The default does nothing.
+  virtual void finish_handlers() {}
 };
 
 } // namespace iqnet

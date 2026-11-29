@@ -8,7 +8,13 @@
 #include "reactor.h"
 #include "socket.h"
 
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <functional>
 #include <memory>
+#include <optional>
+#include <string>
 
 namespace iqnet {
 
@@ -24,10 +30,23 @@ class Firewall_base;
     to create a specific connection handler.
 */
 class LIBIQXMLRPC_API Acceptor: public Event_handler {
+public:
+  //! Receives the text of a warning (see set_error_log()).
+  typedef std::function<void(const std::string&)> Error_log;
+
+private:
+  enum Warning : std::uint8_t { DROPPED_CONNECTION, ACCEPT_FAILED, SETUP_FAILED, WARNING_KINDS };
+  typedef std::optional<std::chrono::steady_clock::time_point> Time;
+
   Socket sock;
   Accepted_conn_factory *factory;
   Reactor_base *reactor;
   std::shared_ptr<Firewall_base> firewall;
+  //! Spare descriptor, freed to accept and drop one connection
+  //! when accept() fails with "too many open files" (-1 if none).
+  int reserve_fd_ = -1;
+  Error_log error_log_;
+  std::array<Time, WARNING_KINDS> last_warning_{};
 
 public:
   Acceptor( const iqnet::Inet_addr& bind_addr, Accepted_conn_factory*, Reactor_base* );
@@ -38,6 +57,11 @@ public:
 
   void set_firewall( std::shared_ptr<Firewall_base> );
 
+  //! Sets where warnings about failed accepts go; by default, to stderr.
+  //! Clients can cause them, so each kind of warning is written at most
+  //! once per second.
+  void set_error_log( Error_log );
+
   void handle_input( bool& ) override;
 
 protected:
@@ -46,6 +70,12 @@ protected:
 
   void accept();
   void listen();
+
+private:
+  void start_connection( Socket& );
+  void accept_failed( int err );
+  int shed_one_connection();
+  void warn( Warning, const std::string& );
 };
 
 } // namespace iqnet

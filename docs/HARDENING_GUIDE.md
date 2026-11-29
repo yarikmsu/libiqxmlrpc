@@ -42,6 +42,16 @@ server.set_idle_timeout(30s);  // 30 seconds
 
 **Recommendation:** 30 seconds is appropriate for most deployments. Increase for slow networks or large file transfers.
 
+### Discard Timeout After Error Replies
+
+After an error reply (such as 400 or 413), the HTTP server reads and drops the rest of the request until the client closes the connection, so that the client gets the reply and not a reset. The discard timeout limits how long a connection stays open in this state, also when the client sends nothing. The server checks it about once per second, so a connection may close up to 1 second late.
+
+```cpp
+server.set_discard_timeout(5s);  // default: 30 seconds
+```
+
+**Recommendation:** The default suits most deployments. Set it lower when many clients may send requests over the size limit.
+
 ---
 
 ## Client Limits
@@ -340,6 +350,7 @@ int main() {
 | Max request size | `set_max_request_sz()` | — | 0 (unlimited) | 10 MB |
 | Max response size | — | `set_max_response_sz()` | 0 (unlimited) | 10 MB |
 | Idle timeout | `set_idle_timeout()` | — | 0 (none) | 30s |
+| Discard timeout | `set_discard_timeout()` | — | 30s | 30s |
 | Connection timeout | — | `set_timeout()` | -1 (infinite) | 30s |
 | TLS context | `Ctx::server_only()` | `Ctx::client_verified()` | `client_only()` | See above |
 | Hostname verify | — | `set_expected_hostname()` | — | Set always |

@@ -5,6 +5,7 @@
 #include "http_server.h"
 #include "server.h"
 #include "server_conn.h"
+#include "sysinc.h"
 
 using namespace iqnet;
 
@@ -18,6 +19,10 @@ class Http_server_connection:
   public Server_connection
 {
   iqnet::Reactor_base* reactor = nullptr;
+  //! An error reply is queued or sent: read and drop the rest of the
+  //! request until the client closes, or until the server's discard
+  //! timeout closes the connection.
+  bool discard_input = false;
 
 public:
   explicit Http_server_connection( const iqnet::Socket& );
@@ -71,9 +76,19 @@ Http_server_connection::Http_server_connection( const iqnet::Socket& s ):
 void Http_server_connection::post_accept()
 {
   sock.set_non_blocking(true);
-  server->register_connection(this);
   start_idle();
+  // When this throws, the factory deletes the connection, so nothing may
+  // keep a pointer to it. The reactor goes first: unregistering from it
+  // does not touch the firewall, which the Acceptor releases.
   reactor->register_handler( this, Reactor_base::INPUT );
+  try {
+    server->register_connection(this);
+  }
+  catch( ... )
+  {
+    reactor->unregister_handler( this );
+    throw;
+  }
 }
 
 
@@ -96,9 +111,27 @@ void Http_server_connection::handle_input( bool& terminate )
       return;
     }
 
+    // The connection closes after an error reply. Closing it while the
+    // client still sends resets it, and a client that sends the whole
+    // request before it reads gets the reset instead of the reply. So the
+    // connection closes in stages (RFC 7230, 6.6): handle_output() sends
+    // the reply, half-closes and registers INPUT again, and input is
+    // dropped until the client closes, or until the server's discard
+    // timeout.
+    if( discard_input )
+      return;
+
+    // While a reply is queued, do not read more input: a request read now
+    // would run while that reply is still being sent, and both the
+    // executor and handle_output() would use `response`. handle_output()
+    // registers INPUT again once a keep-alive reply has been sent.
     auto packet = read_request( std::string(read_buf(), n) );
     if( !packet )
+    {
+      if( !response.empty() )  // "100 Continue" queued by read_request()
+        reactor->unregister_handler( this, Reactor_base::INPUT );
       return;
+    }
 
     stop_idle();
     reactor->unregister_handler( this, Reactor_base::INPUT );
@@ -109,6 +142,12 @@ void Http_server_connection::handle_input( bool& terminate )
     server->log_err_msg( std::string("Http: ") + e.what() );
     keep_alive = false;
     schedule_response( new http::Packet(e) );  // NOLINT(cppcoreguidelines-slicing)
+    // The reactor handles input before output. While input is registered,
+    // a client that keeps sending, or has closed its side, would keep the
+    // reply from going out. So input waits until the reply is sent.
+    reactor->unregister_handler( this, Reactor_base::INPUT );
+    discard_input = true;
+    server->start_discard_timer( this );
   }
 }
 
@@ -141,6 +180,15 @@ void Http_server_connection::handle_output( bool& terminate )
       reactor->unregister_handler( this, Reactor_base::OUTPUT );
       start_idle();
       reactor->register_handler( this, Reactor_base::INPUT );
+    }
+    else if( discard_input )
+    {
+      // Half-close after the error reply: the client sees the end of the
+      // reply, and handle_input() drops input until the client closes.
+      // 1 is SHUT_WR, and SD_SEND on Windows.
+      (void)::shutdown( sock.get_handler(), 1 );
+      reactor->register_handler( this, Reactor_base::INPUT );
+      reactor->unregister_handler( this, Reactor_base::OUTPUT );
     }
     else
       terminate = true;

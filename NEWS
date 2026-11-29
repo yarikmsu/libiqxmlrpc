@@ -1,7 +1,81 @@
 Look into ChangeLog file for full list of changes.
 
 0.14.3 - 0.14.4
+  Bug Fixes:
+    * Fix a data race in the HTTP server: the connection kept reading input
+      while a reply was queued. A request with "Expect: 100-continue" and a
+      body larger than 64 KB was executed while the "100" reply was still
+      being sent. With a thread pool, two threads then used the
+      connection's response buffer at once (lost replies, possible
+      crashes). With the serial executor, the "100" reply was lost. In the
+      same way, data received after a bad request could replace its 400
+      error reply. The HTTPS server was not affected.
+    * After an error reply, such as 413 for a request over the size limit,
+      the HTTP server reads and drops the rest of the request, and closes
+      the connection in stages (RFC 7230, 6.6): it stops sending after the
+      reply, and closes when the client does. When the client neither
+      sends nor closes, the server closes the connection after the time
+      set with the new Server::set_discard_timeout() (default 30 s).
+      Before, a client that was still sending could get "Connection reset
+      by peer" or "Broken pipe" instead of the reply, and a client that
+      closed its sending side right after the request (such as nc -N) got
+      no reply at all.
+    * Each request with "Expect: 100-continue" gets a "100" reply. Before,
+      on a keep-alive connection only the first one did, and the client
+      waited before it sent the next body (curl: 1 s).
+    * The server no longer stops when accept() fails because of a client
+      or a lack of resources. Before, any accept error (for example "Too
+      many open files" when a client opened many idle connections) threw
+      out of Server::work(). Now the server drops the waiting connection
+      and keeps serving. When it cannot drop the connection, it waits
+      10 ms before it tries again, so it does not use a full CPU core
+      while the error lasts. Errors of the listening socket itself
+      (EBADF, ENOTSOCK, EINVAL, EFAULT) and an HTTPS server without
+      ssl::ctx still leave Server::work(), because they do not go away.
+      The server writes these events to the stream given to
+      Server::log_errors(), each kind at most once per second. Consider
+      set_idle_timeout() and a firewall with a connection limit to bound
+      idle connections. The listening socket is now non-blocking, so
+      accept() cannot block the server when a waiting connection goes
+      away.
+    * A connection that fails during setup (for example, SSL_new() fails)
+      is now deleted, and its firewall slot is released once. Before, the
+      connection leaked with its socket, and a connection limit per IP
+      could fill up with connections that did not exist.
+    * Server::work() no longer returns after 1 s without traffic when
+      set_idle_timeout() was called before it. Before, the server then
+      stopped listening.
+    * Server::work() no longer leaks the listening socket when it fails to
+      start (for example, "Address already in use").
+    * A Server now closes and frees the connections that are still open
+      when it is destroyed, and releases their firewall slots. Before,
+      they leaked with their sockets. Server::work() still leaves them
+      open, so a server that calls work() again keeps them.
+
   Compatibility notes:
+    * On macOS, BSD and Windows, sockets that iqnet::Acceptor accepts are
+      now non-blocking from the start, because they inherit the mode of
+      the listening socket. The built-in HTTP and HTTPS servers are not
+      affected. A custom Accepted_conn_factory that needs a blocking
+      socket must clear O_NONBLOCK itself with fcntl() (on Windows,
+      Socket::set_non_blocking(false)); on UNIX,
+      Socket::set_non_blocking(false) does nothing.
+    * iqnet::Acceptor has new members, so its size changed: a program that
+      creates or subclasses iqnet::Acceptor itself must be recompiled.
+      Programs that only use the server classes are not affected. Its
+      warnings go to stderr unless Acceptor::set_error_log() is called;
+      Server::work() sets it to the server's error log.
+    * iqnet::Reactor_base has a new virtual function, finish_handlers(), so
+      a program that subclasses it must be recompiled. Its default does
+      nothing.
+    * When a Server is destroyed, it unregisters every handler that is
+      still registered with its reactor and calls the handler's finish().
+      This includes handlers that a program registered itself through
+      Server::get_reactor(). Such a handler must stay alive until the
+      Server is destroyed, or be unregistered before that.
+    * Serial_conn_factory::create_accepted() now deletes the connection
+      when post_create() or post_accept() throws. A custom connection's
+      post_accept() must undo its own registrations before it throws.
     * With OpenSSL 4.1 or later, hostname verification no longer matches
       the server certificate's subject CN when the certificate has no
       subjectAltName (an OpenSSL change, openssl/openssl#31982). A server

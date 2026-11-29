@@ -25,6 +25,7 @@
 #include <assert.h>
 #include <unordered_map>
 #include <algorithm>
+#include <vector>
 
 namespace iqnet
 {
@@ -47,6 +48,7 @@ public:
   void fake_event( Event_handler*, Event_mask ) override;
 
   bool handle_events( Timeout ms = -1 ) override;
+  void finish_handlers() override;
 
 private:
   typedef iqnet::scoped_lock<Lock>          scoped_lock;
@@ -169,6 +171,27 @@ void Reactor<Lock>::unregister_handler( Event_handler* eh )
 
     if (eh->is_stopper())
       num_stoppers--;
+  }
+}
+
+// A handler that waits for an event has no executor working on it: a
+// connection unregisters while its request runs. finish() may delete the
+// handler, so it runs without the lock.
+template <class Lock>
+void Reactor<Lock>::finish_handlers()
+{
+  std::vector<Event_handler*> to_finish;
+  {
+    scoped_lock lk(lock);
+    for( const auto& entry : handlers )
+      if( !entry.second->is_stopper() )
+        to_finish.push_back( entry.second );
+  }
+
+  for( auto* eh : to_finish )
+  {
+    unregister_handler( eh );
+    eh->finish();
   }
 }
 

@@ -723,6 +723,7 @@ void Packet_reader::clear()
   header_cache.erase();
   constructed = false;
   total_sz = 0;
+  continue_sent_ = false;  // the next request may expect its own "100"
   // reading_response_ intentionally NOT reset: it reflects the reader's role
   // (client-side vs server-side), which persists across packets on a connection.
 }
