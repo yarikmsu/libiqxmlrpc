@@ -18,7 +18,7 @@ coverage:
           - "libiqxmlrpc/**"  # Only count library code for patch coverage
 
 comment:
-  layout: "reach, diff, flags, files, tests"
+  layout: "reach, diff, flags, files"
   behavior: default
   require_changes: false
   require_base: false
@@ -41,6 +41,3 @@ flags:
     paths:
       - libiqxmlrpc/
     carryforward: true
-
-test_analytics:
-  enabled: true
