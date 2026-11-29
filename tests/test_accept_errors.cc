@@ -29,6 +29,25 @@ BOOST_AUTO_TEST_CASE(client_errors_are_transient)
 #endif
 }
 
+// accept(2) on Linux lists these too as errors of the waiting connection.
+BOOST_AUTO_TEST_CASE(more_waiting_connection_errors_are_transient)
+{
+  for (int err : {ETIMEDOUT, EPROTONOSUPPORT
+#ifdef ENOSR
+                  , ENOSR
+#endif
+#ifdef ESOCKTNOSUPPORT
+                  , ESOCKTNOSUPPORT
+#endif
+                 }) {
+    BOOST_TEST_CONTEXT("errno " << err) {
+      BOOST_CHECK(transient_error(err));
+      BOOST_CHECK(!listener_error(err));
+      BOOST_CHECK(!out_of_descriptors(err));
+    }
+  }
+}
+
 BOOST_AUTO_TEST_CASE(listening_socket_errors_stop_the_server)
 {
   for (int err : {EBADF, ENOTSOCK, EINVAL, EFAULT}) {

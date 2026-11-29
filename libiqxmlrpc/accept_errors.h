@@ -26,9 +26,16 @@ inline bool transient_error( int err )
   return err == EAGAIN || err == EWOULDBLOCK || err == EINTR ||
          err == ECONNABORTED || err == EPROTO || err == EPERM ||
          err == ENETDOWN || err == ENETUNREACH || err == EHOSTDOWN ||
-         err == EHOSTUNREACH || err == ENOPROTOOPT || err == EOPNOTSUPP
+         err == EHOSTUNREACH || err == ENOPROTOOPT || err == EOPNOTSUPP ||
+         err == EPROTONOSUPPORT || err == ETIMEDOUT
 #ifdef ENONET
          || err == ENONET
+#endif
+#ifdef ENOSR
+         || err == ENOSR
+#endif
+#ifdef ESOCKTNOSUPPORT
+         || err == ESOCKTNOSUPPORT
 #endif
          ;
 #else
