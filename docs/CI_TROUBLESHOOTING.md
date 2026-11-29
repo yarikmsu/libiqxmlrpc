@@ -62,5 +62,6 @@ make -j4
 ```bash
 cmake .. -DENABLE_COVERAGE=ON
 make check
-lcov --summary coverage.info
 ```
+Then create and read the report with the `lcov` commands in
+`docs/COVERAGE_GUIDE.md` ("Running Coverage Locally").
