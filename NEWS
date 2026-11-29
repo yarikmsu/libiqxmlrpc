@@ -42,6 +42,8 @@ Look into ChangeLog file for full list of changes.
       is now deleted, and its firewall slot is released once. Before, the
       connection leaked with its socket, and a connection limit per IP
       could fill up with connections that did not exist.
+    * If allocation of a new connection or its peer address fails, the
+      server closes the accepted socket and keeps serving other clients.
     * Server::work() no longer returns after 1 s without traffic when
       set_idle_timeout() was called before it. Before, the server then
       stopped listening.

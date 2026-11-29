@@ -44,6 +44,13 @@ iqxmlrpc_test(value-types-extended-test test_value_types_extended.cc)
 iqxmlrpc_test(method-dispatch-test test_method_dispatch.cc)
 iqxmlrpc_test(exceptions-test test_exceptions.cc)
 iqxmlrpc_test(socket-test test_socket.cc)
+# This test replaces the global operator new, so it has its own executable.
+# The TSan runtime defines operator new too and cannot link with it; the
+# test is single-threaded, so TSan would find nothing in it anyway.
+if (UNIX AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize=thread")
+	iqxmlrpc_test(accept-allocation-test test_accept_allocation.cc)
+	set_tests_properties(accept-allocation-test PROPERTIES TIMEOUT 30)
+endif()
 iqxmlrpc_test(safe-math-test test_safe_math.cc)
 iqxmlrpc_test(perf-utils-test test_perf_utils.cc)
 iqxmlrpc_test(security-test test_security.cc)

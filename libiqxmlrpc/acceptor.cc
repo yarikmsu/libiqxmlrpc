@@ -244,8 +244,7 @@ void Acceptor::start_connection( Socket& new_sock )
   catch( ... )
   {
     // grant() counted this peer, and no finish() will release it, because
-    // the connection was not built. The socket is not closed here: a
-    // Connection that took it has closed it in its destructor.
+    // the connection was not built. The factory has closed the socket.
     if( fw )
       fw->release( new_sock.get_peer_addr() );
     throw;
