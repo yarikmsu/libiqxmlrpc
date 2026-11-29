@@ -11,12 +11,25 @@
 - **Lines:** 95%
 - **Branches:** 60%
 
+These targets are lcov's `lines` and `branches` numbers, which the CI
+coverage job prints under "Coverage Summary". They are not the percentage
+that Codecov shows.
+
 ## Configuration
 
-Coverage is configured via `codecov.yml`:
+The CI coverage job uploads only `coverage.info` to Codecov, after
+`lcov --remove` has taken out tests and system headers. `codecov.yml` adds:
 - Test files (`tests/**`) are excluded from coverage metrics
 - Only `libiqxmlrpc/**` counts toward coverage totals
-- `threshold: 1%` allows coverage to drop by up to 1% without failing
+
+Codecov counts a line as covered only when every branch on it was taken.
+A line that ran with a branch not taken is "partial" and counts as missing,
+so the Codecov percentage is lower than lcov's line coverage. Hits plus
+partials is the share of lines that ran.
+
+Codecov posts only the informational `codecov/patch` check. The project
+status in `codecov.yml` (`threshold: 1%`) is not posted, so no check stops
+total coverage from dropping: compare the lcov summary with master's.
 
 ## Running Coverage Locally
 
