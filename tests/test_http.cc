@@ -848,17 +848,28 @@ BOOST_AUTO_TEST_CASE(packet_reader_incremental_size_check)
     BOOST_CHECK_THROW(reader.read_response("content-length: 0\r\nsome-extra-long-header: value\r\n", false), Request_too_large);
 }
 
-BOOST_AUTO_TEST_CASE(packet_reader_content_length_check_after_header)
+BOOST_AUTO_TEST_CASE(packet_reader_content_length_checked_with_header)
 {
     Packet_reader reader;
     reader.set_max_size(100);
 
-    // First, read header that declares large content-length
-    auto pkt = reader.read_request("POST /RPC2 HTTP/1.1\r\nhost: localhost\r\ncontent-length: 150\r\n\r\n");
-    BOOST_CHECK(pkt == nullptr);  // Header parsed, waiting for content
+    // The declared content-length is checked as soon as the header is
+    // parsed, before any body arrives, so that the server can answer
+    // "Expect: 100-continue" with the error instead of "100".
+    BOOST_CHECK_THROW(
+        reader.read_request("POST /RPC2 HTTP/1.1\r\nhost: localhost\r\ncontent-length: 150\r\n\r\n"),
+        Request_too_large);
+}
 
-    // Now try to read more data - this triggers the content-length + header check
-    BOOST_CHECK_THROW(reader.read_request("x"), Request_too_large);
+BOOST_AUTO_TEST_CASE(packet_reader_content_length_checked_with_body_in_same_chunk)
+{
+    Packet_reader reader;
+    reader.set_max_size(100);
+
+    // Header and the start of the body in one chunk that is under the limit.
+    BOOST_CHECK_THROW(
+        reader.read_request("POST /RPC2 HTTP/1.1\r\nhost: localhost\r\ncontent-length: 150\r\n\r\nxx"),
+        Request_too_large);
 }
 
 BOOST_AUTO_TEST_CASE(packet_reader_clear_and_reuse)
@@ -1181,17 +1192,27 @@ BOOST_AUTO_TEST_CASE(response_size_limit_does_not_affect_requests)
 
 BOOST_AUTO_TEST_CASE(response_size_limit_content_length_check)
 {
-    // After header is parsed, declared content-length + header size triggers limit
+    // Declared content-length + header size triggers the limit as soon as
+    // the header is parsed.
     Packet_reader reader;
     reader.set_max_response_size(100);
 
-    // Header that declares large content-length
-    auto pkt = reader.read_response(
-        "HTTP/1.1 200 OK\r\ncontent-length: 500\r\n\r\n", false);
-    BOOST_CHECK(pkt == nullptr);  // Header parsed, waiting for content
+    BOOST_CHECK_THROW(
+        reader.read_response("HTTP/1.1 200 OK\r\ncontent-length: 500\r\n\r\n", false),
+        Response_too_large);
+}
 
-    // Next read triggers the content-length + header check
-    BOOST_CHECK_THROW(reader.read_response("x", false), Response_too_large);
+BOOST_AUTO_TEST_CASE(response_header_only_read_ignores_content_length)
+{
+    // A header-only read (the HTTPS client reads a proxy's CONNECT reply
+    // this way) does not read the body, so the declared length is not
+    // checked against the limit.
+    Packet_reader reader;
+    reader.set_max_response_size(100);
+
+    auto pkt = reader.read_response("HTTP/1.1 200 OK\r\ncontent-length: 500\r\n\r\n", true);
+    BOOST_REQUIRE(pkt != nullptr);
+    BOOST_CHECK_EQUAL(pkt->content(), "");
 }
 
 BOOST_AUTO_TEST_CASE(response_flag_persists_across_clear)

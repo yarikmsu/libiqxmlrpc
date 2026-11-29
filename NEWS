@@ -23,6 +23,12 @@ Look into ChangeLog file for full list of changes.
     * Each request with "Expect: 100-continue" gets a "100" reply. Before,
       on a keep-alive connection only the first one did, and the client
       waited before it sent the next body (curl: 1 s).
+    * A request with "Expect: 100-continue" and a Content-Length over the
+      limit of Server::set_max_request_sz() gets its 413 reply at once,
+      instead of "100". Before, the client sent the whole body and only
+      then got the 413. In the same way, Packet_reader now reports a
+      request or response over the limit as soon as its header is read,
+      not when the first part of the body arrives.
     * The server no longer stops when accept() fails because of a client
       or a lack of resources. Before, any accept error (for example "Too
       many open files" when a client opened many idle connections) threw
