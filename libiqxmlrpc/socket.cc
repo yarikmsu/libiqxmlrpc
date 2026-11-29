@@ -164,16 +164,33 @@ void Socket::listen( unsigned blog )
 
 Socket Socket::accept()
 {
+  Socket accepted_socket( -1, Inet_addr() );
+  int err = 0;
+  if( !try_accept( accepted_socket, err ) )
+    throw network_error( "Socket::accept", true, err );
+
+  return accepted_socket;
+}
+
+bool Socket::try_accept( Socket& accepted, int& sys_errno )
+{
   sockaddr_in addr;
   socklen_t len = sizeof(sockaddr_in);
 
   Handler new_sock = ::accept( sock, reinterpret_cast<sockaddr*>(&addr), &len );
   if( new_sock == -1 )
-    throw network_error( "Socket::accept" );
+  {
+#ifdef WIN32
+    sys_errno = WSAGetLastError();
+#else
+    sys_errno = errno;
+#endif
+    return false;
+  }
 
-  Socket accepted_socket( new_sock, Inet_addr(addr) );
-  accepted_socket.set_nodelay(true);  // Enable TCP_NODELAY for RPC workloads
-  return accepted_socket;
+  accepted = Socket( new_sock, Inet_addr(addr) );
+  accepted.set_nodelay(true);  // Enable TCP_NODELAY for RPC workloads
+  return true;
 }
 
 bool Socket::connect( const iqnet::Inet_addr& peer_addr )

@@ -98,8 +98,8 @@ public:
   //! This prevents TOCTOU race between checking idle state and terminating.
   bool try_claim_for_termination();
 
-  //! Terminate this connection due to idle timeout.
-  //! Called by the server when idle timeout expires.
+  //! Close this connection now.
+  //! Called by the server when its idle or discard timeout expires.
   virtual void terminate_idle() = 0;
 
 protected:

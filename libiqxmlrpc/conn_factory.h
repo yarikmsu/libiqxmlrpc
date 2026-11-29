@@ -18,14 +18,25 @@ public:
 
 
 //! Factory class for single threaded connections.
+/*! A connection deletes itself in finish(). When post_create() or
+    post_accept() throws, no finish() will run, so the factory deletes
+    the connection; post_accept() must undo its own registrations
+    before it throws. */
 template <class Conn_type>
 class Serial_conn_factory: public Accepted_conn_factory {
 public:
   void create_accepted( const Socket& sock ) override
   {
     auto* c = new Conn_type( sock );
-    post_create( c );
-    c->post_accept();
+    try {
+      post_create( c );
+      c->post_accept();
+    }
+    catch( ... )
+    {
+      delete c;
+      throw;
+    }
   }
 
   virtual void post_create( Conn_type* ) {}

@@ -280,6 +280,43 @@ BOOST_AUTO_TEST_CASE(socket_connect_error)
     sock.close();
 }
 
+// try_accept() reports the error code instead of throwing
+BOOST_AUTO_TEST_CASE(try_accept_reports_errno_without_throwing)
+{
+    Socket sock;  // not bound, not listening: accept() fails
+    Socket accepted(-1, Inet_addr(0));
+    int err = 0;
+
+    bool ok = true;
+    BOOST_CHECK_NO_THROW(ok = sock.try_accept(accepted, err));
+    BOOST_CHECK(!ok);
+    BOOST_CHECK(err != 0);
+    BOOST_CHECK(!accepted.is_valid());
+
+    sock.close();
+}
+
+// try_accept() fills the accepted socket on success
+BOOST_AUTO_TEST_CASE(try_accept_success)
+{
+    Socket server_sock;
+    server_sock.bind(Inet_addr("127.0.0.1", 0));
+    server_sock.listen(1);
+
+    Socket client_sock;
+    client_sock.connect(server_sock.get_addr());
+
+    Socket accepted(-1, Inet_addr(0));
+    int err = -1;
+    BOOST_CHECK(server_sock.try_accept(accepted, err));
+    BOOST_CHECK(accepted.is_valid());
+    BOOST_CHECK_EQUAL(accepted.get_peer_addr().get_host_name(), "127.0.0.1");
+
+    client_sock.close();
+    accepted.close();
+    server_sock.close();
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 //=============================================================================

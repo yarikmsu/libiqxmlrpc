@@ -63,7 +63,12 @@ public:
 
   void   bind( const Inet_addr& addr );
   void   listen( unsigned backlog = 5 );
+  //! Throws network_error on failure. See try_accept().
   Socket accept();
+  //! Accepts a connection without throwing. On success fills \a accepted
+  //! and returns true. On failure returns false and sets \a sys_errno
+  //! (errno, or WSAGetLastError() on Windows).
+  bool   try_accept( Socket& accepted, int& sys_errno );
   bool   connect( const iqnet::Inet_addr& );
 
   //! Returns an inet addr the socket asscociated with.
