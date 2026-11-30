@@ -126,6 +126,10 @@ public:
   //! \name Run/stop server
   /*! \{ */
   //! Process accepting connections and methods dispatching.
+  /*! Returns after set_exit_flag(). Errors that do not go away, such as an
+      error of the listening socket, leave work() as exceptions. Either
+      way it closes the listening socket, so work() may be called again,
+      and then listens on a new one. */
   void work();
 
   //! Ask server to exit from work() event handle loop.
