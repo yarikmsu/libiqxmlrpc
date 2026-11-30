@@ -26,6 +26,13 @@ Look into ChangeLog file for full list of changes.
       timeout. Before, a client that sent a body over the size limit of
       Server::set_max_request_sz() usually got "SSL I/O error" or a
       timeout instead of the 413 reply.
+    * On Linux, HTTPS no longer raises SIGPIPE. When the peer had gone
+      away, a TLS write of the client or the server raised SIGPIPE, which
+      kills a program that does not ignore it: a client that reset its
+      connection at the wrong moment could stop an HTTPS server. Now the
+      write fails, the client gets an exception, and the server drops the
+      connection. Plain HTTP already sent with MSG_NOSIGNAL, and macOS
+      sets SO_NOSIGPIPE.
     * When the HTTPS server closed a connection after the idle timeout of
       Server::set_idle_timeout(), it kept a pointer to the deleted
       connection. The server then used freed memory at once and used a
@@ -91,6 +98,11 @@ Look into ChangeLog file for full list of changes.
     * iqnet::Reactor_base has a new virtual function, finish_handlers(), so
       a program that subclasses it must be recompiled. Its default does
       nothing.
+    * An SSL connection now reads and writes its socket through its own
+      OpenSSL BIO, not the one that SSL_set_fd() makes (except on
+      Windows). SSL_get_fd() still works; kernel TLS (SSL_OP_ENABLE_KTLS)
+      is not used. A program that installs a SIGPIPE handler no longer
+      gets SIGPIPE from HTTPS writes.
     * iqnet::ssl::Reaction_connection has a new virtual function,
       close_notify_sent(), so a program that subclasses it must be
       recompiled. Its default closes the connection.

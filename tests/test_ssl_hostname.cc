@@ -15,22 +15,12 @@
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
-#ifndef _WIN32
-#include <csignal>
-#endif
 
 #include "test_integration_common.h"
 
-// Suppress SIGPIPE for tests that call ssl_connect()/ssl_accept() on
-// unconnected sockets. On Linux, OpenSSL uses write() internally which
-// raises SIGPIPE when the socket has no peer. macOS sets SO_NOSIGPIPE
-// automatically so it's unaffected.
-#ifndef _WIN32
-struct SuppressSigpipe {
-  SuppressSigpipe() { signal(SIGPIPE, SIG_IGN); }
-};
-BOOST_TEST_GLOBAL_FIXTURE(SuppressSigpipe);
-#endif
+// No SIGPIPE handling: tests 7 and 8 run ssl_connect()/ssl_accept() on
+// unconnected sockets, and the connection's socket BIO sends with
+// MSG_NOSIGNAL. A SIGPIPE here means that fix has gone.
 
 using namespace iqnet;
 using namespace iqxmlrpc_test;
