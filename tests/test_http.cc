@@ -1675,6 +1675,114 @@ BOOST_AUTO_TEST_CASE(packet_reader_rejects_two_host_headers)
     BOOST_CHECK_THROW(reader.read_request(raw), Http_header_error);
 }
 
+// RFC 7230, 3.2.6: a header name is a token. A proxy that strips other
+// bytes, such as a vertical tab, could read "Content-Length\v" as
+// Content-Length while this side sees an unknown header.
+BOOST_AUTO_TEST_CASE(name_with_bytes_outside_token_throws)
+{
+    const std::string bad_names[] = {
+        std::string("content-length\v"),
+        std::string("content-length\f"),
+        std::string("content-length\0", 15),
+        std::string("content length"),
+        std::string("content-length\x80"),
+        std::string("x(a)"),
+        std::string("x\x7f"),
+        std::string("x@a"), std::string("x/a"), std::string("x,a"),
+        std::string("x;a"), std::string("x=a"), std::string("x\"a"),
+        std::string("x{a}"), std::string("x[a]"), std::string("x?a"),
+        std::string("x\\a"), std::string("x<a>"),
+        std::string(""),
+    };
+    for (const std::string& name : bad_names) {
+        std::string raw_header = "POST /RPC2 HTTP/1.1\r\nhost: localhost\r\n" + name + ": 50";
+        BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(response_name_with_vertical_tab_throws)
+{
+    std::string raw_header = "HTTP/1.1 200 OK\r\ncontent-length\v: 50";
+    BOOST_CHECK_THROW(Response_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+BOOST_AUTO_TEST_CASE(name_with_all_token_characters_is_accepted)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\r\nhost: localhost\r\n"
+                             "X-az_AZ.09!#$%&'*+^`|~: 1";
+    Request_header header(HTTP_CHECK_WEAK, raw_header);
+    iqxmlrpc::XHeaders xheaders;
+    header.get_xheaders(xheaders);
+    BOOST_CHECK(xheaders.find("x-az_az.09!#$%&'*+^`|~") != xheaders.end());
+}
+
+// The header ends at the first empty line, whether its line ends are LF
+// or CRLF. A later "\r\n\r\n" must not make the server read body bytes
+// as headers, as a proxy that ends the header at "\n\n" would not.
+BOOST_AUTO_TEST_CASE(packet_reader_header_ends_at_first_lf_lf)
+{
+    Packet_reader reader;
+    std::string raw = "POST /RPC2 HTTP/1.1\r\nhost: a\r\ncontent-length: 8\n\nx-b: 1\r\n\r\n";
+    auto pkt = reader.read_request(raw);
+    BOOST_REQUIRE(pkt != nullptr);
+    BOOST_CHECK_EQUAL(pkt->content(), "x-b: 1\r\n");
+    iqxmlrpc::XHeaders xheaders;
+    pkt->header()->get_xheaders(xheaders);
+    BOOST_CHECK(xheaders.find("x-b") == xheaders.end());
+}
+
+BOOST_AUTO_TEST_CASE(packet_reader_header_ends_at_first_lf_crlf)
+{
+    Packet_reader reader;
+    std::string raw = "POST /RPC2 HTTP/1.1\r\nhost: a\r\ncontent-length: 8\n\r\nx-b: 1\r\n\r\n";
+    auto pkt = reader.read_request(raw);
+    BOOST_REQUIRE(pkt != nullptr);
+    BOOST_CHECK_EQUAL(pkt->content(), "x-b: 1\r\n");
+}
+
+BOOST_AUTO_TEST_CASE(packet_reader_header_ends_at_first_crlf_lf)
+{
+    Packet_reader reader;
+    std::string raw = "POST /RPC2 HTTP/1.1\r\nhost: a\r\ncontent-length: 8\r\n\nx-b: 1\r\n\r\n";
+    auto pkt = reader.read_request(raw);
+    BOOST_REQUIRE(pkt != nullptr);
+    BOOST_CHECK_EQUAL(pkt->content(), "x-b: 1\r\n");
+}
+
+// The header size limit applies to the header up to its first empty line.
+BOOST_AUTO_TEST_CASE(packet_reader_header_limit_uses_first_empty_line)
+{
+    Packet_reader reader;
+    reader.set_max_header_size(60);
+    std::string raw = "POST /RPC2 HTTP/1.1\r\nhost: a\r\ncontent-length: 100\n\n" +
+                      std::string(96, 'x') + "\r\n\r\n";
+    auto pkt = reader.read_request(raw);
+    BOOST_REQUIRE(pkt != nullptr);
+    BOOST_CHECK_EQUAL(pkt->content().size(), 100u);
+}
+
+// "\n\r\n" alone ends the header too. Before, it was not seen as the end,
+// and the reader waited for more data.
+BOOST_AUTO_TEST_CASE(packet_reader_lf_crlf_separator)
+{
+    Packet_reader reader;
+    std::string raw = "HTTP/1.1 200 OK\ncontent-length: 4\n\r\ntest";
+    auto pkt = reader.read_response(raw, false);
+    BOOST_REQUIRE(pkt != nullptr);
+    BOOST_CHECK_EQUAL(pkt->content(), "test");
+}
+
+// The end of the header may arrive in a later read.
+BOOST_AUTO_TEST_CASE(packet_reader_separator_split_across_reads)
+{
+    Packet_reader reader;
+    BOOST_CHECK(reader.read_request("POST /RPC2 HTTP/1.1\r\nhost: a\r\ncontent-length: 4\r\n") == nullptr);
+    BOOST_CHECK(reader.read_request("\r") == nullptr);
+    auto pkt = reader.read_request("\ntest");
+    BOOST_REQUIRE(pkt != nullptr);
+    BOOST_CHECK_EQUAL(pkt->content(), "test");
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 // vim:ts=2:sw=2:et

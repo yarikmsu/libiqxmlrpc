@@ -12,6 +12,7 @@
 #include "num_conv.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <cstring>
@@ -93,6 +94,20 @@ void split_by_chars_sv(Container& result, std::string_view s, const char* delims
     start = end + 1;
   }
 }
+
+// The characters allowed in a header name (tchar, RFC 7230, 3.2.6).
+constexpr std::array<bool, 256> make_tchar_table()
+{
+  std::array<bool, 256> table{};
+  for (int c = '0'; c <= '9'; ++c) table[c] = true;
+  for (int c = 'a'; c <= 'z'; ++c) table[c] = true;
+  for (int c = 'A'; c <= 'Z'; ++c) table[c] = true;
+  for (const char* p = "!#$%&'*+-.^_`|~"; *p; ++p)
+    table[static_cast<unsigned char>(*p)] = true;
+  return table;
+}
+
+constexpr std::array<bool, 256> tchar_table = make_tchar_table();
 
 // SECURITY: Validate header name/value against CRLF injection
 // Throws Http_header_error if \r or \n found (prevents HTTP header injection)
@@ -272,16 +287,17 @@ void Header::parse(const std::string& s)
   while (pos < end) {
     line_end = find_line_end(pos);
 
-    // Skip empty lines (can occur with \r\n\r\n sequences)
+    // Skip empty lines. Packet_reader cuts the header before its first
+    // empty line, so only a header given to the constructor directly
+    // can have one.
     if (pos == line_end) {
       pos = skip_newline(line_end);
       continue;
     }
 
     // SECURITY (CWE-444): a line that starts with whitespace continues the
-    // line before (obsolete line folding), and no whitespace is allowed
-    // before the colon (RFC 7230, 3.2.4). Proxies disagree on both, so
-    // such a line could be a header that only this side sees.
+    // line before (obsolete line folding, RFC 7230, 3.2.4). A proxy may
+    // join it to that line, so it must not be read as a header of its own.
     if (is_ws(*pos))
       throw Http_header_error("header line starts with whitespace");
 
@@ -292,14 +308,19 @@ void Header::parse(const std::string& s)
     if (colon == line_end)
       throw Malformed_packet("option line does not contain a colon symbol");
 
-    if (colon > pos && is_ws(*(colon - 1)))
-      throw Http_header_error("whitespace before colon in header");
+    if (colon == pos)
+      throw Http_header_error("empty header name");
 
-    // Build lowercase name
+    // Build lowercase name. SECURITY (CWE-444): a name is a token (RFC 7230,
+    // 3.2.6), with no whitespace before the colon (3.2.4). A proxy may
+    // strip other bytes ("Content-Length\v:") and read a header that this
+    // side would store under another name.
     std::string opt_name;
     opt_name.reserve(colon - pos);
     for (const char* p = pos; p < colon; ++p) {
       char c = *p;
+      if (!tchar_table[static_cast<unsigned char>(c)])
+        throw Http_header_error("invalid character in header name");
       // Fast ASCII lowercase: 'A'-'Z' have bit 5 clear, 'a'-'z' have it set
       if (c >= 'A' && c <= 'Z') c |= 0x20;
       opt_name.push_back(c);
@@ -784,21 +805,25 @@ bool Packet_reader::read_header( const std::string& s )
 {
   header_cache += s;
 
-  // Find header/body separator (RFC 7230: CRLF CRLF)
-  // Also handle common non-compliant variations for robustness
-  size_t sep_pos = header_cache.find("\r\n\r\n");
-  size_t sep_len = 4;
+  // The header ends at the first empty line (RFC 7230, 3). A line may end
+  // with CRLF or with LF alone (3.5), so the separator is one of "\r\n\r\n",
+  // "\r\n\n", "\n\r\n" and "\n\n". SECURITY (CWE-444): take the earliest
+  // one, not the first kind found. A later "\r\n\r\n" would make body bytes
+  // headers on this side, while a proxy ends the header at "\n\n".
+  size_t sep_pos = std::string::npos;
+  size_t content_start = 0;
 
-  // Check for mixed line endings: CRLF followed by LF (3 chars)
-  if (sep_pos == std::string::npos) {
-    sep_pos = header_cache.find("\r\n\n");
-    sep_len = 3;
-  }
-
-  // Check for Unix-style: LF LF (2 chars)
-  if (sep_pos == std::string::npos) {
-    sep_pos = header_cache.find("\n\n");
-    sep_len = 2;
+  for (size_t lf = header_cache.find('\n'); lf != std::string::npos;
+       lf = header_cache.find('\n', lf + 1))
+  {
+    size_t next = lf + 1;
+    if (next < header_cache.size() && header_cache[next] == '\r')
+      ++next;
+    if (next < header_cache.size() && header_cache[next] == '\n') {
+      sep_pos = (lf > 0 && header_cache[lf - 1] == '\r') ? lf - 1 : lf;
+      content_start = next + 1;
+      break;
+    }
   }
 
   // SECURITY: Check header size limit to prevent header-based DoS attacks
@@ -823,8 +848,6 @@ bool Packet_reader::read_header( const std::string& s )
   if (sep_pos == std::string::npos)
     return false;
 
-  // Content starts after the separator
-  size_t content_start = sep_pos + sep_len;
   content_cache.append(header_cache, content_start, std::string::npos);
   header_cache.erase(sep_pos);
   return true;
