@@ -5,8 +5,13 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <arpa/inet.h>
+#include <chrono>
+#include <netinet/in.h>
 #include <string>
 #include <sys/socket.h>
+#include <sys/time.h>
+#include <thread>
 #include <unistd.h>
 
 #include "libiqxmlrpc/libiqxmlrpc.h"
@@ -881,6 +886,124 @@ BOOST_FIXTURE_TEST_CASE(https_shutdown_survives_poisoned_queue,
     client2->execute("poison_and_echo", iqxmlrpc::Value(std::string("y")));
   BOOST_REQUIRE(!r2.is_fault());
   BOOST_CHECK_EQUAL(r2.value().get_string(), "y");
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+//=============================================================================
+// Closing HTTPS connections
+//=============================================================================
+
+namespace {
+
+// A blocking TLS client that sends raw bytes, for requests that
+// Client_base cannot make. It does not verify the server. Each read waits
+// at most 5 s.
+class Raw_tls_client {
+  int fd_ = -1;
+  SSL_CTX* ctx_ = nullptr;
+  SSL* ssl_ = nullptr;
+
+public:
+  explicit Raw_tls_client(int port)
+  {
+    fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    BOOST_REQUIRE(fd_ >= 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(static_cast<uint16_t>(port));
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    BOOST_REQUIRE_EQUAL(
+      ::connect(fd_, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)), 0);
+    timeval read_timeout{5, 0};
+    BOOST_REQUIRE_EQUAL(::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO,
+                                     &read_timeout, sizeof(read_timeout)), 0);
+    ctx_ = SSL_CTX_new(TLS_client_method());
+    BOOST_REQUIRE(ctx_);
+    ssl_ = SSL_new(ctx_);
+    BOOST_REQUIRE(ssl_);
+    BOOST_REQUIRE_EQUAL(SSL_set_fd(ssl_, fd_), 1);
+    BOOST_REQUIRE_EQUAL(SSL_connect(ssl_), 1);
+  }
+
+  ~Raw_tls_client()
+  {
+    SSL_free(ssl_);
+    SSL_CTX_free(ctx_);
+    if (fd_ >= 0)
+      ::close(fd_);
+  }
+
+  Raw_tls_client(const Raw_tls_client&) = delete;
+  Raw_tls_client& operator=(const Raw_tls_client&) = delete;
+
+  void write(const std::string& data)
+  {
+    ERR_clear_error();
+    BOOST_REQUIRE_EQUAL(SSL_write(ssl_, data.data(), static_cast<int>(data.size())),
+                        static_cast<int>(data.size()));
+  }
+
+  // Reads until reading stops. ssl_error tells why: SSL_ERROR_ZERO_RETURN
+  // is the server's close_notify, SSL_ERROR_WANT_READ the read timeout.
+  std::string read_all(int& ssl_error)
+  {
+    std::string text;
+    char buf[4096];
+    for (;;) {
+      ERR_clear_error();
+      const int n = SSL_read(ssl_, buf, sizeof(buf));
+      if (n <= 0) {
+        ssl_error = SSL_get_error(ssl_, n);
+        return text;
+      }
+      text.append(buf, static_cast<size_t>(n));
+    }
+  }
+
+  void send_close_notify()
+  {
+    ERR_clear_error();
+    BOOST_REQUIRE_GE(SSL_shutdown(ssl_), 0);
+  }
+
+  // After the server's close_notify: waits until the server closes the TCP
+  // connection. A reset, or the read timeout, is not a close.
+  bool wait_for_tcp_close()
+  {
+    char c = 0;
+    return ::recv(fd_, &c, 1, 0) == 0;
+  }
+};
+
+} // namespace
+
+BOOST_AUTO_TEST_SUITE(https_close_tests)
+
+// The idle timeout deleted an HTTPS connection but left it in the
+// reactor, which finds connections by socket number. Each reactor pass
+// then used the deleted connection, and so did the next connection that
+// got the same number.
+BOOST_FIXTURE_TEST_CASE(https_serves_connection_after_idle_close, HttpsIntegrationFixture)
+{
+  BOOST_REQUIRE(setup_ssl_context());
+  start_server(740);
+  server_->set_idle_timeout(std::chrono::milliseconds(50));
+  {
+    Raw_tls_client idle_client(port());
+    // The server checks idle connections about once per second, and
+    // closes this one without close_notify.
+    int ssl_error = 0;
+    idle_client.read_all(ssl_error);
+    BOOST_REQUIRE_NE(ssl_error, SSL_ERROR_WANT_READ);  // not the 5 s read timeout
+  }
+  // Both sockets of the first connection are closed now. The new client
+  // socket takes the lower number, and the server's accept() the number
+  // of the connection that the idle timeout closed.
+  auto client = create_client();
+  client->set_timeout(5);
+  BOOST_CHECK_EQUAL(client->execute("echo", Value("second")).value().get_string(),
+                    "second");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

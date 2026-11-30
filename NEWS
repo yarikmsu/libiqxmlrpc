@@ -20,6 +20,11 @@ Look into ChangeLog file for full list of changes.
       by peer" or "Broken pipe" instead of the reply, and a client that
       closed its sending side right after the request (such as nc -N) got
       no reply at all.
+    * When the HTTPS server closed a connection after the idle timeout of
+      Server::set_idle_timeout(), it kept a pointer to the deleted
+      connection. The server then used freed memory at once and used a
+      full CPU core, and could crash, also when a new connection got the
+      same socket number.
     * Each request with "Expect: 100-continue" gets a "100" reply. Before,
       on a keep-alive connection only the first one did, and the client
       waited before it sent the next body (curl: 1 s).

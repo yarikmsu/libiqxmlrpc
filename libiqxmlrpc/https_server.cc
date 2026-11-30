@@ -83,10 +83,10 @@ void Https_server_connection::finish()
 
 void Https_server_connection::terminate_idle()
 {
-  // Caller (Server::check_idle_timeouts) already called try_claim_for_termination()
-  // to atomically verify idle state. No need to check again here.
-  // Use reg_shutdown to properly close SSL connection
-  reg_shutdown();
+  // Called by the server's idle or discard timeout, when no executor
+  // works on this connection. The reactor keeps a pointer to the
+  // connection by socket number, so remove it there before deleting.
+  cancel_events();
   finish();
 }
 

@@ -150,6 +150,9 @@ protected:
   void reg_connect();
   void reg_send( const char*, size_t );
   void reg_recv( char*, size_t );
+  //! Remove this connection from the reactor, so that it can be deleted
+  //! outside of a reactor event.
+  void cancel_events();
 
   //! Overwrite it for server connection.
   virtual void accept_succeed()  {};

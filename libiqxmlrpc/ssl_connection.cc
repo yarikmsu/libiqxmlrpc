@@ -516,6 +516,12 @@ bool ssl::Reaction_connection::reg_shutdown()
 }
 
 
+void ssl::Reaction_connection::cancel_events()
+{
+  reactor->unregister_handler( this );
+}
+
+
 void ssl::Reaction_connection::reg_accept()
 {
   prepare_for_ssl_accept();
