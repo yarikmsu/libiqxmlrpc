@@ -309,6 +309,16 @@ void Header::parse(const std::string& s)
 
     std::string opt_value(value_start, value_end);
 
+    // SECURITY (CWE-444): with two different Content-Length values the
+    // message length is ambiguous (RFC 7230, 3.3.2 and 3.3.3). A proxy in
+    // front may use the other value, and the rest of the body is then read
+    // as a smuggled request. Repeated identical values are harmless.
+    if (opt_name == names::content_length) {
+      auto prev = options_.find(opt_name);
+      if (prev != options_.end() && prev->second != opt_value)
+        throw Http_header_error("conflicting Content-Length values");
+    }
+
     set_option_checked(opt_name, opt_value);
 
     pos = skip_newline(line_end);

@@ -1471,4 +1471,67 @@ BOOST_AUTO_TEST_CASE(duplicate_transfer_encoding_headers_throws)
 
 BOOST_AUTO_TEST_SUITE_END()
 
+// SECURITY (CWE-444): two different Content-Length values make the message
+// length ambiguous (RFC 7230, 3.3.2 and 3.3.3). A proxy in front of the
+// server may use the first one while the server used the last, and the
+// rest of the body is then read as a second, smuggled request.
+BOOST_AUTO_TEST_SUITE(duplicate_content_length_tests)
+
+BOOST_AUTO_TEST_CASE(request_with_different_content_lengths_throws)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\r\nhost: localhost\r\ncontent-length: 5\r\ncontent-length: 50";
+    BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+BOOST_AUTO_TEST_CASE(different_content_lengths_any_case_throw)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\r\nhost: localhost\r\nContent-Length: 50\r\ncontent-LENGTH: 5";
+    BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+// The first value is kept, so a third header that differs is also found.
+BOOST_AUTO_TEST_CASE(third_content_length_that_differs_throws)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\r\nhost: localhost\r\n"
+                             "content-length: 5\r\ncontent-length: 5\r\ncontent-length: 6";
+    BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+BOOST_AUTO_TEST_CASE(response_with_different_content_lengths_throws)
+{
+    std::string raw_header = "HTTP/1.1 200 OK\r\ncontent-length: 5\r\ncontent-length: 50";
+    BOOST_CHECK_THROW(Response_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+// The values are compared as text, so "05" and "5" count as different.
+BOOST_AUTO_TEST_CASE(content_lengths_that_differ_only_in_format_throw)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\r\nhost: localhost\r\ncontent-length: 5\r\ncontent-length: 05";
+    BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+// RFC 7230, 3.3.2 allows a recipient to accept repeated identical values.
+BOOST_AUTO_TEST_CASE(identical_content_lengths_are_accepted)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\r\nhost: localhost\r\ncontent-length: 5\r\ncontent-length:  5 ";
+    Request_header header(HTTP_CHECK_WEAK, raw_header);
+    BOOST_CHECK_EQUAL(header.content_length(), 5u);
+}
+
+BOOST_AUTO_TEST_CASE(packet_reader_rejects_different_content_lengths_in_request)
+{
+    Packet_reader reader;
+    std::string raw = "POST /RPC2 HTTP/1.1\r\nhost: localhost\r\ncontent-length: 4\r\ncontent-length: 2\r\n\r\ntest";
+    BOOST_CHECK_THROW(reader.read_request(raw), Http_header_error);
+}
+
+BOOST_AUTO_TEST_CASE(packet_reader_rejects_different_content_lengths_in_response)
+{
+    Packet_reader reader;
+    std::string raw = "HTTP/1.1 200 OK\r\ncontent-length: 4\r\ncontent-length: 2\r\n\r\ntest";
+    BOOST_CHECK_THROW(reader.read_response(raw, false), Http_header_error);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
 // vim:ts=2:sw=2:et

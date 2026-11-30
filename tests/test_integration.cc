@@ -837,6 +837,31 @@ BOOST_FIXTURE_TEST_CASE(expect_continue_over_limit_gets_413_not_100, Integration
     }
 }
 
+// A request with two different Content-Length values gets 400 (RFC 7230,
+// 3.3.3), the server closes the connection after the reply, and it keeps
+// serving other clients.
+BOOST_FIXTURE_TEST_CASE(different_content_lengths_return_400, IntegrationFixture)
+{
+    start_server(1, 128);
+
+    const std::string request =
+        "POST /RPC2 HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Content-Type: text/xml\r\n"
+        "Content-Length: 5\r\n"
+        "Content-Length: 50\r\n"
+        "\r\n"
+        "hello";
+
+    // Waits for the reply and for the server's close, not a fixed time.
+    const std::string response = send_raw_http_until_eof("127.0.0.1", port_, request);
+    BOOST_CHECK_MESSAGE(response.rfind("HTTP/1.1 400", 0) == 0, "response: " << response);
+    BOOST_CHECK_EQUAL(count_status_lines(response), 1u);
+
+    auto client = create_client();
+    BOOST_CHECK_EQUAL(client->execute("echo", Value("after")).value().get_string(), "after");
+}
+
 // A client that sends its request and then half-closes (nc -N, or
 // shutdown() after the last write) must get the error reply. The server
 // must not see the end of input before it has sent the reply.
