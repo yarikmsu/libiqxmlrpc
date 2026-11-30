@@ -20,6 +20,7 @@
 
 #include "methods.h"
 #include "test_resource_limits.h"
+#include "test_ports.h"
 
 namespace iqxmlrpc_test {
 
@@ -39,15 +40,9 @@ inline std::mutex& test_message_mutex() {
     BOOST_TEST_MESSAGE(msg); \
   } while(0)
 
-// ============================================================================
-// Port Constants
-// ============================================================================
-// Each test file uses a different port range to avoid conflicts
+// Port ranges are in test_ports.h.
 
-constexpr int INTEGRATION_TEST_PORT = 19876;    // test_integration.cc
-constexpr int THREAD_SAFETY_TEST_PORT = 19950;  // test_thread_safety.cc
-
-// Port offsets for individual tests within a file
+// Port offsets for individual tests in test_thread_safety.cc
 namespace port_offset {
   constexpr int SHUTDOWN_UNDER_LOAD = 0;
   constexpr int QUEUE_SATURATION = 1;
@@ -104,6 +99,8 @@ public:
   void start_server(int numthreads = 1, int port_offset = 0) {
     ensure_fd_limit();
     port_ = base_port_ + port_offset;
+    BOOST_REQUIRE_MESSAGE(base_port_ != INTEGRATION_TEST_PORT || port_ < INTEGRATION_TEST_PORT_END,
+                          "port " << port_ << " is past the integration-test range (test_ports.h)");
     server_error_ = false;
 
     const int tuned_threads = tuned_thread_count(numthreads);

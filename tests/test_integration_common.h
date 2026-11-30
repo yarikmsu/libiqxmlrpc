@@ -34,19 +34,10 @@
 #include <openssl/err.h>
 
 #include "methods.h"
+#include "test_ports.h"
 #include "test_resource_limits.h"
 
 namespace iqxmlrpc_test {
-
-//=============================================================================
-// Port Constants for Test Fixtures
-//=============================================================================
-// Each fixture uses a unique port range to avoid conflicts when tests run in parallel
-// Base ports allocation:
-//   19876 - IntegrationFixture (test_common.h)
-//   19950 - Thread safety tests, HttpsIntegrationFixture
-
-constexpr int HTTPS_FIXTURE_BASE_PORT = 19950;
 
 // Timing constants
 constexpr int SERVER_SETTLE_TIME_MS = 100;  // Extra time after server signals ready
@@ -400,6 +391,10 @@ public:
   void start_server(int port_offset = 0) {
     ensure_fd_limit();
     port_ = HTTPS_FIXTURE_BASE_PORT + port_offset;
+    // Not BOOST_REQUIRE: performance-test includes this header without Boost.Test.
+    if (port_ >= INTEGRATION_TEST_PORT_END)
+      throw std::runtime_error("port " + std::to_string(port_) +
+                               " is past the integration-test range (test_ports.h)");
     server_error_ = false;
 
     exec_factory_ = std::make_unique<iqxmlrpc::Serial_executor_factory>();
