@@ -823,7 +823,14 @@ std::unique_ptr<Packet> Packet_reader::read_packet( const std::string& s, bool h
       throw http::Malformed_packet();
 
     if (read_header(s))
+    {
       header = new Header_type(ver_level_, header_cache);
+      // check_sz() above ran before Content-Length was known. Check it
+      // now, so that a request over the limit gets its error before the
+      // server answers "Expect: 100-continue" (RFC 7231, 5.1.1).
+      if( !hdr_only )
+        check_sz( 0 );
+    }
   }
   else
     content_cache += s;

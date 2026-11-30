@@ -811,6 +811,30 @@ BOOST_FIXTURE_TEST_CASE(too_large_request_gets_413_not_a_reset, IntegrationFixtu
     }
 }
 
+// A request with "Expect: 100-continue" and a Content-Length over the size
+// limit must get its 413 at once, not "100" (RFC 7231, 5.1.1). After a
+// "100" the client sends the whole body, and only then learns the error.
+BOOST_FIXTURE_TEST_CASE(expect_continue_over_limit_gets_413_not_100, IntegrationFixture)
+{
+    for (int threads : {1, 4}) {
+        start_server(threads, 782 + threads);
+        server().set_max_request_sz(10000);
+
+        iqnet::Socket sock;
+        sock.connect(iqnet::Inet_addr("127.0.0.1", port_));
+        send_all(sock, post_headers(20000, "Expect: 100-continue\r\n"));
+
+        std::string resp;
+        BOOST_CHECK(recv_until(sock, resp, has_headers));
+        BOOST_CHECK_MESSAGE(resp.rfind("HTTP/1.1 413", 0) == 0,
+                            "threads=" << threads << " reply: " << resp.substr(0, 40));
+
+        sock.close();
+        BOOST_CHECK(!server_error_);
+        stop_server();
+    }
+}
+
 // A client that sends its request and then half-closes (nc -N, or
 // shutdown() after the last write) must get the error reply. The server
 // must not see the end of input before it has sent the reply.
