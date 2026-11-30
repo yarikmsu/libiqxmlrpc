@@ -923,9 +923,11 @@ BOOST_AUTO_TEST_CASE(response_parse_short_status_line_throws)
     BOOST_CHECK_THROW(Response_header(HTTP_CHECK_WEAK, raw_header), Malformed_packet);
 }
 
+// Whitespace around the value is trimmed. Whitespace around the name is
+// rejected (see header_line_syntax_tests).
 BOOST_AUTO_TEST_CASE(response_parse_whitespace_trimmed)
 {
-    std::string raw_header = "HTTP/1.1 200 OK\r\n  content-length  :  100  ";
+    std::string raw_header = "HTTP/1.1 200 OK\r\ncontent-length:  100  ";
     Response_header hdr(HTTP_CHECK_WEAK, raw_header);
     BOOST_CHECK_EQUAL(hdr.content_length(), 100u);
 }
@@ -1530,6 +1532,147 @@ BOOST_AUTO_TEST_CASE(packet_reader_rejects_different_content_lengths_in_response
     Packet_reader reader;
     std::string raw = "HTTP/1.1 200 OK\r\ncontent-length: 4\r\ncontent-length: 2\r\n\r\ntest";
     BOOST_CHECK_THROW(reader.read_response(raw, false), Http_header_error);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// SECURITY (CWE-444): header lines that proxies read in different ways.
+// A proxy that drops or joins such a line while the server reads it as a
+// header can pass a hidden request (RFC 7230, 3.2.4, 3.5 and 5.4).
+BOOST_AUTO_TEST_SUITE(header_line_syntax_tests)
+
+// RFC 7230, 3.2.4: no whitespace is allowed between the name and the colon.
+BOOST_AUTO_TEST_CASE(space_before_colon_throws)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\r\nhost: localhost\r\ncontent-length : 50";
+    BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+BOOST_AUTO_TEST_CASE(tab_before_colon_throws)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\r\nhost: localhost\r\ncontent-length\t: 50";
+    BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+BOOST_AUTO_TEST_CASE(response_space_before_colon_throws)
+{
+    std::string raw_header = "HTTP/1.1 200 OK\r\ncontent-length : 50";
+    BOOST_CHECK_THROW(Response_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+// A line that starts with whitespace continues the previous one (obsolete
+// line folding, RFC 7230, 3.2.4). A proxy may join it to the line before,
+// so it must not be read as a header of its own.
+BOOST_AUTO_TEST_CASE(line_starting_with_space_throws)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\r\nhost: localhost\r\n content-length: 50";
+    BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+BOOST_AUTO_TEST_CASE(line_starting_with_tab_throws)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\r\nhost: localhost\r\n\tcontent-length: 50";
+    BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+// RFC 7230, 3: whitespace between the start line and the first header.
+BOOST_AUTO_TEST_CASE(space_after_request_line_throws)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\r\n host: localhost\r\ncontent-length: 5";
+    BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+BOOST_AUTO_TEST_CASE(response_line_starting_with_space_throws)
+{
+    std::string raw_header = "HTTP/1.1 200 OK\r\nserver: x\r\n content-length: 50";
+    BOOST_CHECK_THROW(Response_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+// Whitespace around the value is still allowed (RFC 7230, 3.2).
+BOOST_AUTO_TEST_CASE(whitespace_around_value_is_accepted)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\r\nhost:\tlocalhost \r\ncontent-length:  5\t";
+    Request_header header(HTTP_CHECK_WEAK, raw_header);
+    BOOST_CHECK_EQUAL(header.host(), "localhost");
+    BOOST_CHECK_EQUAL(header.content_length(), 5u);
+}
+
+// RFC 7230, 3.5: a CR that is not followed by LF does not end a line.
+BOOST_AUTO_TEST_CASE(bare_cr_between_headers_throws)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\r\nhost: localhost\r\nx-a: 1\rcontent-length: 50";
+    BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+BOOST_AUTO_TEST_CASE(bare_cr_after_request_line_throws)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\rhost: localhost\r\ncontent-length: 5";
+    BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+BOOST_AUTO_TEST_CASE(cr_as_last_byte_throws)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\r\nhost: localhost\r\ncontent-length: 5\r";
+    BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+BOOST_AUTO_TEST_CASE(response_bare_cr_throws)
+{
+    std::string raw_header = "HTTP/1.1 200 OK\r\nx-a: 1\rcontent-length: 50";
+    BOOST_CHECK_THROW(Response_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+// A bare LF still ends a line (RFC 7230, 3.5 allows it).
+BOOST_AUTO_TEST_CASE(bare_lf_line_ends_are_accepted)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\nhost: localhost\r\ncontent-length: 5\nx-a: 1";
+    Request_header header(HTTP_CHECK_WEAK, raw_header);
+    BOOST_CHECK_EQUAL(header.host(), "localhost");
+    BOOST_CHECK_EQUAL(header.content_length(), 5u);
+}
+
+// RFC 7230, 5.4: a request with more than one Host gets 400, also when
+// the values are the same.
+BOOST_AUTO_TEST_CASE(two_host_headers_throw)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\r\nhost: a.example\r\nhost: b.example";
+    BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+BOOST_AUTO_TEST_CASE(two_identical_host_headers_throw)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\r\nHost: a.example\r\nHOST: a.example";
+    BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+// The check is in the parser that both sides use, so a response with two
+// Host headers is rejected as well (RFC 7230, 3.2.2: Host is not a list).
+BOOST_AUTO_TEST_CASE(response_with_two_host_headers_throws)
+{
+    std::string raw_header = "HTTP/1.1 200 OK\r\nhost: a.example\r\nhost: a.example";
+    BOOST_CHECK_THROW(Response_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+BOOST_AUTO_TEST_CASE(packet_reader_rejects_space_before_colon)
+{
+    Packet_reader reader;
+    std::string raw = "POST /RPC2 HTTP/1.1\r\nhost: localhost\r\ncontent-length : 4\r\n\r\ntest";
+    BOOST_CHECK_THROW(reader.read_request(raw), Http_header_error);
+}
+
+// The CR right before the end of the header is bare too: "\r\r\n\r\n".
+BOOST_AUTO_TEST_CASE(packet_reader_rejects_bare_cr_before_header_end)
+{
+    Packet_reader reader;
+    std::string raw = "POST /RPC2 HTTP/1.1\r\nhost: localhost\r\ncontent-length: 4\r\r\n\r\ntest";
+    BOOST_CHECK_THROW(reader.read_request(raw), Http_header_error);
+}
+
+BOOST_AUTO_TEST_CASE(packet_reader_rejects_two_host_headers)
+{
+    Packet_reader reader;
+    std::string raw = "POST /RPC2 HTTP/1.1\r\nhost: a\r\nhost: b\r\ncontent-length: 4\r\n\r\ntest";
+    BOOST_CHECK_THROW(reader.read_request(raw), Http_header_error);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

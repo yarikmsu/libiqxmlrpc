@@ -96,6 +96,15 @@ Look into ChangeLog file for full list of changes.
       proxy in front of the server that used the first value could then
       pass a second, hidden request (request smuggling). Repeated
       identical values are still accepted.
+    * Header lines that proxies read in different ways are now rejected
+      in the same way, as RFC 7230 requires: whitespace before the colon
+      ("Content-Length : 5"), a line that starts with a space or a tab
+      (obsolete line folding), a CR that is not followed by LF, and a
+      second Host header, even with the same value. Before, the server
+      read each of them as a header of its own (for Host, the last one
+      was used), while a proxy could drop such a line or read it as
+      part of the line before, and so pass a hidden request. A line that
+      ends with LF alone is still accepted.
 
   Compatibility notes:
     * On macOS, BSD and Windows, sockets that iqnet::Acceptor accepts are

@@ -862,6 +862,36 @@ BOOST_FIXTURE_TEST_CASE(different_content_lengths_return_400, IntegrationFixture
     BOOST_CHECK_EQUAL(client->execute("echo", Value("after")).value().get_string(), "after");
 }
 
+// Header lines that proxies read in different ways get 400 (RFC 7230,
+// 3.2.4, 3.5 and 5.4), with one status line, and the server keeps serving.
+BOOST_FIXTURE_TEST_CASE(ambiguous_header_lines_return_400, IntegrationFixture)
+{
+    start_server(1, 129);
+
+    const char* const bad_lines[] = {
+        "Content-Length : 5\r\n",                    // space before the colon
+        "X-A: 1\r\n Content-Length: 5\r\n",          // folded line
+        "X-A: 1\rContent-Length: 5\r\n",             // bare CR
+        "Content-Length: 5\r\nHost: localhost\r\n",  // second Host
+    };
+
+    for (const char* bad : bad_lines) {
+        const std::string request =
+            std::string("POST /RPC2 HTTP/1.1\r\n"
+                        "Host: localhost\r\n"
+                        "Content-Type: text/xml\r\n") +
+            bad + "\r\nhello";
+
+        const std::string response = send_raw_http_until_eof("127.0.0.1", port_, request);
+        BOOST_CHECK_MESSAGE(response.rfind("HTTP/1.1 400", 0) == 0,
+                            "line: " << bad << " response: " << response);
+        BOOST_CHECK_EQUAL(count_status_lines(response), 1u);
+    }
+
+    auto client = create_client();
+    BOOST_CHECK_EQUAL(client->execute("echo", Value("after")).value().get_string(), "after");
+}
+
 // A client that sends its request and then half-closes (nc -N, or
 // shutdown() after the last write) must get the error reply. The server
 // must not see the end of input before it has sent the reply.

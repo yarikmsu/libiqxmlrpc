@@ -247,9 +247,15 @@ void Header::parse(const std::string& s)
     return p;
   };
 
-  // Helper: skip \r\n or \n
+  // Helper: skip \r\n or \n. SECURITY (CWE-444): a CR without LF does not
+  // end a line (RFC 7230, 3.5). A proxy may keep it inside the line, and
+  // the text after it is then a header that only this side sees.
   auto skip_newline = [end](const char* p) {
-    if (p < end && *p == '\r') ++p;
+    if (p < end && *p == '\r') {
+      ++p;
+      if (p == end || *p != '\n')
+        throw Http_header_error("CR without LF in header");
+    }
     if (p < end && *p == '\n') ++p;
     return p;
   };
@@ -272,6 +278,13 @@ void Header::parse(const std::string& s)
       continue;
     }
 
+    // SECURITY (CWE-444): a line that starts with whitespace continues the
+    // line before (obsolete line folding), and no whitespace is allowed
+    // before the colon (RFC 7230, 3.2.4). Proxies disagree on both, so
+    // such a line could be a header that only this side sees.
+    if (is_ws(*pos))
+      throw Http_header_error("header line starts with whitespace");
+
     // Find colon separator
     const char* colon = pos;
     while (colon < line_end && *colon != ':') ++colon;
@@ -279,19 +292,13 @@ void Header::parse(const std::string& s)
     if (colon == line_end)
       throw Malformed_packet("option line does not contain a colon symbol");
 
-    // Extract option name: trim whitespace and convert to lowercase in one pass
-    const char* name_start = pos;
-    const char* name_end = colon;
-
-    // Skip leading whitespace
-    while (name_start < name_end && is_ws(*name_start)) ++name_start;
-    // Skip trailing whitespace
-    while (name_end > name_start && is_ws(*(name_end - 1))) --name_end;
+    if (colon > pos && is_ws(*(colon - 1)))
+      throw Http_header_error("whitespace before colon in header");
 
     // Build lowercase name
     std::string opt_name;
-    opt_name.reserve(name_end - name_start);
-    for (const char* p = name_start; p < name_end; ++p) {
+    opt_name.reserve(colon - pos);
+    for (const char* p = pos; p < colon; ++p) {
       char c = *p;
       // Fast ASCII lowercase: 'A'-'Z' have bit 5 clear, 'a'-'z' have it set
       if (c >= 'A' && c <= 'Z') c |= 0x20;
@@ -317,6 +324,10 @@ void Header::parse(const std::string& s)
       auto prev = options_.find(opt_name);
       if (prev != options_.end() && prev->second != opt_value)
         throw Http_header_error("conflicting Content-Length values");
+    } else if (opt_name == names::host && option_exists(opt_name)) {
+      // RFC 7230, 5.4: more than one Host gets 400, even with the same
+      // value. A proxy that routes by Host may use another one.
+      throw Http_header_error("more than one Host header");
     }
 
     set_option_checked(opt_name, opt_value);
