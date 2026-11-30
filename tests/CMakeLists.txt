@@ -107,7 +107,7 @@ add_custom_target(check
 # TODO: server-stop-test
 
 # Performance benchmark (separate from unit tests - run with make perf-test)
-add_executable(performance-test test_performance.cc)
+add_executable(performance-test test_performance.cc methods.cc)
 target_link_libraries(performance-test iqxmlrpc ${Boost_LIBRARIES} ${LIBXML2_LIBRARIES})
 
 add_custom_target(perf-test

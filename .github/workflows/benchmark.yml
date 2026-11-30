@@ -18,6 +18,9 @@ on:
       - 'tests/test_performance.cc'
       - 'tests/test_performance_m1_m4.cc'
       - 'tests/perf_utils.h'
+      - 'tests/test_integration_common.h'
+      - 'tests/methods.cc'
+      - 'tests/CMakeLists.txt'
       - 'scripts/benchmark_utils.py'
       - 'scripts/compare_benchmarks.py'
       - 'scripts/select_minimum_results.py'
@@ -36,8 +39,10 @@ env:
   # Relaxed threshold for high-variance benchmarks (tier 1)
   # perf_struct_access, perf_array_access, perf_array_iterate, perf_struct_iterate:
   #   tight loops sensitive to instruction cache alignment (binary layout changes)
+  # perf_https_echo_small, perf_https_echo_1mb: loopback round trips through
+  #   the scheduler (13% between local runs of the same code)
   RELAXED_THRESHOLD: '25'
-  RELAXED_BENCHMARKS: 'perf_struct_access,perf_array_access,perf_array_iterate,perf_struct_iterate'
+  RELAXED_BENCHMARKS: 'perf_struct_access,perf_array_access,perf_array_iterate,perf_struct_iterate,perf_https_echo_small,perf_https_echo_1mb'
   # Very high variance benchmarks (tier 2)
   # perf_string_to_int_new: extreme variance on CI (~70%)
   # Sub-nanosecond benchmarks (<1ns): at ~0.3ns/op we measure 1 CPU cycle;

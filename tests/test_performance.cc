@@ -1083,6 +1083,38 @@ void benchmark_reactor_handler_list() {
 }
 
 // ============================================================================
+// HTTPS round trips through the real client and server
+// Covers TLS socket I/O (the BIO under SSL_read/SSL_write) end to end
+// ============================================================================
+
+void benchmark_https_roundtrip() {
+  perf::section("HTTPS Round Trip");
+
+  iqxmlrpc_test::HttpsIntegrationFixture fixture;
+  if (!fixture.setup_ssl_context()) {
+    std::cout << "SKIP: no SSL context\n";
+    return;
+  }
+  fixture.start_server(760);
+  auto client = fixture.create_client();
+  client->set_keep_alive(true);
+
+  // Small calls on one keep-alive connection: many small TLS records
+  const Value small("ping");
+  PERF_BENCHMARK("perf_https_echo_small", 2000, {
+    Response r = client->execute("echo", small);
+    perf::do_not_optimize(r);
+  });
+
+  // 1 MB each way: full TLS records, many socket writes and reads
+  const Value large(std::string(1024 * 1024, 'x'));
+  PERF_BENCHMARK("perf_https_echo_1mb", 50, {
+    Response r = client->execute("echo", large);
+    perf::do_not_optimize(r);
+  });
+}
+
+// ============================================================================
 // N. Lock-Free Queue Benchmark (Before/After Comparison)
 // Proves lock-free implementation has better tail latency under contention
 // ============================================================================
@@ -1341,6 +1373,10 @@ int main(int /*argc*/, char* /*argv*/[]) {
   benchmark_exception_vs_return_code();
   benchmark_reactor_handler_list();
   benchmark_lockfree_queue();
+  // Last: it starts server threads, and from then on glibc's libstdc++
+  // uses atomic reference counts (__libc_single_threaded), which would
+  // slow the shared_ptr benchmarks above.
+  benchmark_https_roundtrip();
 
   // Save baseline
   const std::tm tm_buf2 = localtime_safe(&now);

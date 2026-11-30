@@ -2,12 +2,123 @@
 //  Copyright (C) 2011 Anton Dedov
 //  Copyright (C) 2019-2026 Yaroslav Gorbunov
 
+#include <cerrno>
+#include <cstdint>
 #include <limits>
+#include <openssl/bio.h>
 #include <openssl/err.h>
 #include <openssl/x509v3.h>
 #include "ssl_connection.h"
+#include "sysinc.h"
 
 using namespace iqnet;
+
+#ifndef _WIN32
+namespace {
+
+// OpenSSL's socket BIO writes with write(). On Linux, a write to a socket
+// whose peer has gone away raises SIGPIPE, which kills a program that
+// does not ignore it. This BIO sends with MSG_NOSIGNAL, as Socket::send()
+// does; on macOS, SO_NOSIGPIPE on the socket also covers older SDKs
+// without MSG_NOSIGNAL. It implements only
+// what libssl uses, as the deprecated BIO_meth_get_*() cannot copy the
+// rest from BIO_s_socket(). Windows has no SIGPIPE and keeps SSL_set_fd().
+#if defined(MSG_NOSIGNAL)
+constexpr int send_flags = MSG_NOSIGNAL;
+#else
+constexpr int send_flags = 0;
+#endif
+
+int bio_socket( BIO* b )
+{
+  return static_cast<int>( reinterpret_cast<std::intptr_t>( BIO_get_data(b) ) );
+}
+
+// Like OpenSSL's sock_read(): the retry flag for EAGAIN, the EOF flag for
+// a closed peer, which libssl 3.x asks for through BIO_CTRL_EOF.
+int bio_read( BIO* b, char* out, int len )
+{
+  errno = 0;
+  const auto n = static_cast<int>( ::recv( bio_socket(b), out, static_cast<size_t>(len), 0 ) );
+  BIO_clear_retry_flags( b );
+  if( n <= 0 )
+  {
+    if( BIO_sock_should_retry( n ) )
+      BIO_set_retry_read( b );
+    else if( n == 0 )
+      BIO_set_flags( b, BIO_FLAGS_IN_EOF );
+  }
+  return n;
+}
+
+int bio_write( BIO* b, const char* in, int len )
+{
+  errno = 0;
+  const auto n = static_cast<int>(
+    ::send( bio_socket(b), in, static_cast<size_t>(len), send_flags ) );
+  BIO_clear_retry_flags( b );
+  if( n <= 0 && BIO_sock_should_retry( n ) )
+    BIO_set_retry_write( b );
+  return n;
+}
+
+long bio_ctrl( BIO* b, int cmd, long, void* ptr )
+{
+  switch( cmd )
+  {
+    case BIO_CTRL_FLUSH:  // nothing is buffered
+      return 1;
+
+    case BIO_CTRL_EOF:
+      return BIO_test_flags( b, BIO_FLAGS_IN_EOF ) != 0;
+
+    case BIO_C_GET_FD:  // SSL_get_fd()
+      if( ptr )
+        *static_cast<int*>(ptr) = bio_socket( b );
+      return bio_socket( b );
+
+    default:
+      return 0;
+  }
+}
+
+BIO_METHOD* make_socket_bio_method()
+{
+  const int index = BIO_get_new_index();
+  if( index == -1 )
+    return nullptr;
+
+  BIO_METHOD* m = BIO_meth_new(
+    index | BIO_TYPE_SOURCE_SINK | BIO_TYPE_DESCRIPTOR, "iqxmlrpc socket" );
+  if( m && BIO_meth_set_read( m, bio_read ) && BIO_meth_set_write( m, bio_write ) &&
+      BIO_meth_set_ctrl( m, bio_ctrl ) )
+    return m;
+
+  BIO_meth_free( m );
+  return nullptr;
+}
+
+// Attaches the socket to ssl for reading and writing. The socket stays
+// open when ssl is freed, as with SSL_set_fd().
+bool set_socket_bio( SSL* ssl, int fd )
+{
+  // Made once and never freed, like OpenSSL's own methods.
+  static BIO_METHOD* const method = make_socket_bio_method();
+  if( !method )
+    return false;
+
+  BIO* bio = BIO_new( method );
+  if( !bio )
+    return false;
+
+  BIO_set_data( bio, reinterpret_cast<void*>( static_cast<std::intptr_t>(fd) ) );
+  BIO_set_init( bio, 1 );
+  SSL_set_bio( ssl, bio, bio );
+  return true;
+}
+
+} // namespace
+#endif
 
 ssl::Connection::Connection( const Socket& s ):
   iqnet::Connection( s ),
@@ -23,8 +134,17 @@ ssl::Connection::Connection( const Socket& s ):
   if( !ssl )
     throw ssl::exception();
 
+#ifdef _WIN32
   if( !SSL_set_fd( ssl, static_cast<int>(sock.get_handler()) ) )
+#else
+  if( !set_socket_bio( ssl, sock.get_handler() ) )
+#endif
+  {
+    // The destructor does not run when the constructor throws.
+    SSL_free( ssl );
+    ssl = nullptr;
     throw ssl::exception();
+  }
 }
 
 

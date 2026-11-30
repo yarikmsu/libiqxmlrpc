@@ -6,10 +6,12 @@
 #include <boost/test/unit_test.hpp>
 
 #include <arpa/inet.h>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <netinet/in.h>
+#include <poll.h>
 #include <string>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -928,10 +930,14 @@ class Raw_tls_client {
   SSL* ssl_ = nullptr;
 
 public:
-  explicit Raw_tls_client(int port)
+  // A small receive_buffer makes the server's writes wait for this client.
+  explicit Raw_tls_client(int port, int receive_buffer = 0)
   {
     fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
     BOOST_REQUIRE(fd_ >= 0);
+    if (receive_buffer > 0)
+      BOOST_REQUIRE_EQUAL(::setsockopt(fd_, SOL_SOCKET, SO_RCVBUF,
+                                       &receive_buffer, sizeof(receive_buffer)), 0);
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(static_cast<uint16_t>(port));
@@ -983,6 +989,16 @@ public:
       text.append(buf, static_cast<size_t>(n));
     }
   }
+
+  bool read_some()
+  {
+    char buf[4096];
+    ERR_clear_error();
+    return SSL_read(ssl_, buf, sizeof(buf)) > 0;
+  }
+
+  // Closes the TCP sending side, below TLS.
+  void shutdown_write() { BOOST_REQUIRE_EQUAL(::shutdown(fd_, SHUT_WR), 0); }
 
   void send_close_notify()
   {
@@ -1124,6 +1140,160 @@ BOOST_FIXTURE_TEST_CASE(https_error_reply_closes_when_client_closes, HttpsIntegr
   client.send_close_notify();
   BOOST_CHECK(client.wait_for_tcp_close());
   BOOST_CHECK_LT(ms_since(start), 2000.0);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+//=============================================================================
+// SIGPIPE: on Linux, a write to a socket whose peer has gone away raises
+// SIGPIPE, which kills a program that does not ignore it. TLS writes must
+// not raise it, as plain HTTP writes do not (MSG_NOSIGNAL).
+//=============================================================================
+
+namespace {
+
+// Lock-free, so safe in a signal handler, and read from another thread.
+std::atomic<int> sigpipe_count{0};
+static_assert(std::atomic<int>::is_always_lock_free, "used in a signal handler");
+
+extern "C" void count_sigpipe(int) { sigpipe_count.fetch_add(1); }
+
+// Counts SIGPIPE while it lives, so that a test can check for it instead of
+// being killed by it.
+class Scoped_sigpipe_counter {
+  struct sigaction old_{};
+
+public:
+  Scoped_sigpipe_counter()
+  {
+    sigpipe_count = 0;
+    struct sigaction count{};
+    count.sa_handler = count_sigpipe;
+    sigemptyset(&count.sa_mask);
+    ::sigaction(SIGPIPE, &count, &old_);
+  }
+  ~Scoped_sigpipe_counter() { ::sigaction(SIGPIPE, &old_, nullptr); }
+
+  Scoped_sigpipe_counter(const Scoped_sigpipe_counter&) = delete;
+  Scoped_sigpipe_counter& operator=(const Scoped_sigpipe_counter&) = delete;
+
+  int count() const { return sigpipe_count.load(); }
+};
+
+// After the peer's FIN and then its reset, Linux fails the next write
+// with EPIPE, and raises SIGPIPE unless the write uses MSG_NOSIGNAL. Each
+// test makes its peer do that while the library writes.
+bool wait_readable(int fd)
+{
+  pollfd p{fd, POLLIN, 0};
+  return ::poll(&p, 1, 5000) == 1;
+}
+
+void big_reply_method(iqxmlrpc::Method*, const iqxmlrpc::Param_list&, iqxmlrpc::Value& retval)
+{
+  retval = iqxmlrpc_test::make_indexed_payload(4 * 1024 * 1024);
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_SUITE(tls_sigpipe_tests)
+
+// The connection's own BIO still tells OpenSSL its socket.
+BOOST_FIXTURE_TEST_CASE(ssl_connection_bio_reports_its_socket, HttpsIntegrationFixture)
+{
+  BOOST_REQUIRE(setup_ssl_context());
+  struct Exposed: iqnet::ssl::Connection {
+    using iqnet::ssl::Connection::Connection;
+    SSL* handle() const { return ssl; }
+  };
+  int sv[2] = {-1, -1};
+  BOOST_REQUIRE_EQUAL(::socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+  {
+    Exposed conn(iqnet::Socket(sv[0], iqnet::Inet_addr("127.0.0.1", 0)));
+    BOOST_CHECK_EQUAL(SSL_get_fd(conn.handle()), sv[0]);
+  }
+  ::close(sv[1]);
+}
+
+// The server writes a big reply to a client that has gone away.
+BOOST_FIXTURE_TEST_CASE(https_server_write_to_gone_client_raises_no_sigpipe,
+                        HttpsIntegrationFixture)
+{
+  BOOST_REQUIRE(setup_ssl_context());
+  extra_registration_hook_ = [](iqxmlrpc::Server& s) {
+    iqxmlrpc::register_method(s, "big_reply", &big_reply_method);
+  };
+  start_server(751);
+  Scoped_sigpipe_counter sigpipe;
+  {
+    Raw_tls_client client(port(), 4096);
+    const std::string body =
+      "<?xml version=\"1.0\"?><methodCall><methodName>big_reply</methodName>"
+      "<params></params></methodCall>";
+    client.write("POST /RPC2 HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/xml\r\n"
+                 "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+    client.shutdown_write();
+    BOOST_REQUIRE(client.read_some());
+  }  // closes with unread reply data: a reset
+  // Give the server time to try the rest of the reply.
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  BOOST_CHECK_EQUAL(sigpipe.count(), 0);
+  BOOST_CHECK_EQUAL(create_client()->execute("echo", Value("after")).value().get_string(),
+                    "after");
+}
+
+// The client writes a big request to a server that has gone away.
+BOOST_FIXTURE_TEST_CASE(https_client_write_to_gone_server_raises_no_sigpipe,
+                        HttpsIntegrationFixture)
+{
+  BOOST_REQUIRE(setup_ssl_context());
+  const int port = HTTPS_FIXTURE_BASE_PORT + 750;
+  const int listener = ::socket(AF_INET, SOCK_STREAM, 0);
+  BOOST_REQUIRE(listener >= 0);
+  const int yes = 1;
+  const int small = 4096;
+  ::setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+  BOOST_REQUIRE_EQUAL(::setsockopt(listener, SOL_SOCKET, SO_RCVBUF, &small, sizeof(small)), 0);
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(static_cast<uint16_t>(port));
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  BOOST_REQUIRE_EQUAL(::bind(listener, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)), 0);
+  BOOST_REQUIRE_EQUAL(::listen(listener, 1), 0);
+
+  SSL_CTX* server_ctx = get_context()->context();
+  std::atomic<bool> handshake_ok{false};
+  std::thread server([listener, server_ctx, &handshake_ok] {
+    const int fd = ::accept(listener, nullptr, nullptr);
+    if (fd < 0)
+      return;
+    SSL* ssl = SSL_new(server_ctx);
+    if (ssl && SSL_set_fd(ssl, fd) == 1 && SSL_accept(ssl) == 1) {
+      handshake_ok = true;
+      ::shutdown(fd, SHUT_WR);
+      wait_readable(fd);  // the request has started
+    }
+    SSL_free(ssl);
+    ::close(fd);  // with unread request data: a reset
+  });
+
+  Scoped_sigpipe_counter sigpipe;
+  bool threw = false;
+  try {
+    iqxmlrpc::Client<iqxmlrpc::Https_client_connection> client(
+      iqnet::Inet_addr("127.0.0.1", port));
+    client.set_timeout(10);
+    // Larger than Linux's largest send buffer (tcp_wmem, 4 MB), so the
+    // client still writes the request when the reset comes.
+    client.execute("echo", Value(std::string(8 * 1024 * 1024, 'x')));
+  } catch (const std::exception&) {
+    threw = true;
+  }
+  server.join();
+  ::close(listener);
+  BOOST_REQUIRE(handshake_ok);  // else the test would check nothing
+  BOOST_CHECK(threw);
+  BOOST_CHECK_EQUAL(sigpipe.count(), 0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

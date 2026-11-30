@@ -38,6 +38,7 @@ public:
   void set_expected_hostname(const std::string& hostname) { expected_hostname_ = hostname; }
 
   void shutdown();
+  //! \b Can \b not cause SIGPIPE signal, as no I/O of this connection can.
   size_t send( const char*, size_t ) override;
   size_t recv( char*, size_t ) override;
 
