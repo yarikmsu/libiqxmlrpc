@@ -110,7 +110,9 @@ Look into ChangeLog file for full list of changes.
       still registered with its reactor and calls the handler's finish().
       This includes handlers that a program registered itself through
       Server::get_reactor(). Such a handler must stay alive until the
-      Server is destroyed, or be unregistered before that.
+      Server is destroyed, or be unregistered before that. Closing a
+      connection may write to the stream given to Server::log_errors(),
+      so that stream must also stay valid until the Server is destroyed.
     * Serial_conn_factory::create_accepted() now deletes the connection
       when post_create() or post_accept() throws. A custom connection's
       post_accept() must undo its own registrations before it throws.
