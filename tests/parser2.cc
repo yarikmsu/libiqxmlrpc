@@ -598,6 +598,53 @@ BOOST_AUTO_TEST_CASE(test_parse_text_content_varieties)
   BOOST_CHECK_EQUAL(parse_value("<string>\xC3\xA9\xC3\xA0\xC3\xBC</string>").get_string(), "\xC3\xA9\xC3\xA0\xC3\xBC");
 }
 
+// CDATA is text (XML 1.0, 2.7). libxml2 reports a CDATA section as a node of
+// its own type, so a parser that reads only text nodes lost it: a CDATA
+// string parsed as "", and text around CDATA kept only its last part.
+BOOST_AUTO_TEST_CASE(test_parse_cdata_as_text)
+{
+  BOOST_CHECK_EQUAL(parse_value("<string><![CDATA[a<b & c]]></string>").get_string(), "a<b & c");
+  BOOST_CHECK_EQUAL(parse_value("<string>x<![CDATA[<y>]]>z</string>").get_string(), "x<y>z");
+  BOOST_CHECK_EQUAL(parse_value("<array><data><value><![CDATA[untyped]]></value></data></array>")[0].get_string(), "untyped");
+  BOOST_CHECK_EQUAL(parse_value("<int><![CDATA[42]]></int>").get_int(), 42);
+  BOOST_CHECK_EQUAL(parse_value("<base64><![CDATA[aGk=]]></base64>").get_binary().get_data(), "hi");
+}
+
+BOOST_AUTO_TEST_CASE(test_parse_cdata_in_struct_member_name)
+{
+  Value v = parse_value(
+    "<struct><member><name><![CDATA[a<b]]></name>"
+    "<value><string>v</string></value></member></struct>");
+  BOOST_REQUIRE(v.is_struct());
+  BOOST_CHECK(v.has_field("a<b"));
+}
+
+BOOST_AUTO_TEST_CASE(test_parse_cdata_in_request_and_response)
+{
+  std::unique_ptr<Request> req(parse_request(
+    "<methodCall><methodName><![CDATA[echo]]></methodName>"
+    "<params><param><value><string><![CDATA[<xml/>]]></string></value></param></params>"
+    "</methodCall>"));
+  BOOST_CHECK_EQUAL(req->get_name(), "echo");
+  BOOST_REQUIRE_EQUAL(req->get_params().size(), 1u);
+  BOOST_CHECK_EQUAL(req->get_params()[0].get_string(), "<xml/>");
+
+  Response resp = parse_response(
+    "<methodResponse><params><param><value><string><![CDATA[ok & done]]></string>"
+    "</value></param></params></methodResponse>");
+  BOOST_CHECK_EQUAL(resp.value().get_string(), "ok & done");
+}
+
+// Reading CDATA as text must not expand entities: the parser keeps
+// entity substitution off (XXE protection).
+BOOST_AUTO_TEST_CASE(test_parse_cdata_keeps_entities_unexpanded)
+{
+  const std::string doctype = "<!DOCTYPE string [<!ENTITY x \"EXPANDED\">]>";
+  BOOST_CHECK(parse_value(doctype + "<string>&x;</string>").get_string().find("EXPANDED") == std::string::npos);
+  // Inside CDATA, "&x;" is plain text.
+  BOOST_CHECK_EQUAL(parse_value(doctype + "<string><![CDATA[&x;]]></string>").get_string(), "&x;");
+}
+
 BOOST_AUTO_TEST_CASE(test_parse_empty_input_throws)
 {
   // Empty string creates a valid XML reader (xmlReaderForMemory returns

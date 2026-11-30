@@ -85,6 +85,11 @@ Look into ChangeLog file for full list of changes.
       when it is destroyed, and releases their firewall slots. Before,
       they leaked with their sockets. Server::work() still leaves them
       open, so a server that calls work() again keeps them.
+    * The XML parser now reads CDATA sections as text. Before, a CDATA
+      value was lost without an error (<string><![CDATA[x]]></string>
+      parsed as ""), text around CDATA kept only its last part, and CDATA
+      in a method or struct member name failed the request. A value that
+      is only whitespace, in CDATA or not, is still read as empty.
 
   Compatibility notes:
     * On macOS, BSD and Windows, sockets that iqnet::Acceptor accepts are
