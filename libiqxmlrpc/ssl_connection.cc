@@ -324,6 +324,25 @@ ssl::SslIoResult ssl::Connection::try_ssl_shutdown_nonblock()
 }
 
 
+ssl::SslIoResult ssl::Connection::try_send_close_notify()
+{
+  // The first call sends close_notify and returns 0 (1 when the peer's
+  // close_notify is already read). When the socket is full, it returns -1
+  // with WANT_WRITE, and the next call sends what is left. A call after that would read the peer's close_notify and drop
+  // the data before it, so callers stop at OK.
+  // Clear stale entries before SSL_get_error() inspects the queue.
+  ERR_clear_error();
+  int ret = SSL_shutdown( ssl );
+
+  if( ret >= 0 ) {
+    return SslIoResult::OK;
+  }
+
+  bool clean_close = false;
+  return check_io_result( ssl, ret, clean_close );
+}
+
+
 // ----------------------------------------------------------------------------
 ssl::Reaction_connection::Reaction_connection( const Socket& s, Reactor_base* r ):
   ssl::Connection( s ),
@@ -361,7 +380,7 @@ void ssl::Reaction_connection::ssl_connect()
 
 // P3 Optimization: Use return codes instead of exceptions for hot path
 // This eliminates ~3000ns exception overhead per WANT_READ/WANT_WRITE
-void ssl::Reaction_connection::handle_io_result( SslIoResult result )
+void ssl::Reaction_connection::handle_io_result( SslIoResult result, bool& terminate )
 {
   switch( result )
   {
@@ -377,7 +396,10 @@ void ssl::Reaction_connection::handle_io_result( SslIoResult result )
       break;
 
     case SslIoResult::CONNECTION_CLOSE:
-      reg_shutdown();
+      // When both close_notify alerts are already done, nothing is
+      // registered, so only terminate closes the connection.
+      if( reg_shutdown() )
+        terminate = true;
       break;
 
     case SslIoResult::ERROR:
@@ -454,13 +476,21 @@ void ssl::Reaction_connection::switch_state( bool& terminate )
       }
       break;
 
+    case CLOSE_NOTIFY:
+      result = try_send_close_notify();
+      if( result == SslIoResult::OK ) {
+        state = EMPTY;
+        close_notify_sent( terminate );
+      }
+      break;
+
     case EMPTY:
     default:
       terminate = true;
       return;
   }
 
-  handle_io_result( result );
+  handle_io_result( result, terminate );
 }
 
 
@@ -513,6 +543,19 @@ bool ssl::Reaction_connection::reg_shutdown()
   }
 
   return false;
+}
+
+
+void ssl::Reaction_connection::reg_close_notify()
+{
+  state = CLOSE_NOTIFY;
+  reactor->register_handler( this, Reactor_base::OUTPUT );
+}
+
+
+void ssl::Reaction_connection::cancel_events()
+{
+  reactor->unregister_handler( this );
 }
 
 

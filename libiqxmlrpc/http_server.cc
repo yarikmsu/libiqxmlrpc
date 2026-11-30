@@ -209,8 +209,8 @@ void Http_server_connection::do_schedule_response()
 
 void Http_server_connection::terminate_idle()
 {
-  // Caller (Server::check_idle_timeouts) already called try_claim_for_termination()
-  // to atomically verify idle state. No need to check again here.
+  // Called by the server's idle or discard timeout, when no executor
+  // works on this connection.
   reactor->unregister_handler( this );
   finish();
 }

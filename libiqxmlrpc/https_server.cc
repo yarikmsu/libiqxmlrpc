@@ -16,6 +16,11 @@ class Https_server_connection:
   public iqnet::ssl::Reaction_connection,
   public iqxmlrpc::Server_connection
 {
+  //! An error reply is queued or sent: read and drop the rest of the
+  //! request until the client closes, or until the server's discard
+  //! timeout closes the connection.
+  bool discard_input = false;
+
 public:
   explicit Https_server_connection( const iqnet::Socket& );
 
@@ -33,6 +38,7 @@ protected:
   void accept_succeed() override;
   void recv_succeed( bool& terminate, size_t req_len, size_t real_len ) override;
   void send_succeed( bool& terminate ) override;
+  void close_notify_sent( bool& terminate ) override;
   void do_schedule_response() override;
 };
 
@@ -83,10 +89,10 @@ void Https_server_connection::finish()
 
 void Https_server_connection::terminate_idle()
 {
-  // Caller (Server::check_idle_timeouts) already called try_claim_for_termination()
-  // to atomically verify idle state. No need to check again here.
-  // Use reg_shutdown to properly close SSL connection
-  reg_shutdown();
+  // Called by the server's idle or discard timeout, when no executor
+  // works on this connection. The reactor keeps a pointer to the
+  // connection by socket number, so remove it there before deleting.
+  cancel_events();
   finish();
 }
 
@@ -101,6 +107,20 @@ void Https_server_connection::accept_succeed()
 
 void Https_server_connection::recv_succeed( bool&, size_t, size_t real_len )
 {
+  // The connection closes after an error reply. Closing it while the
+  // client still sends resets it, and a client that sends the whole
+  // request before it reads gets the reset instead of the reply. So the
+  // connection closes in stages (RFC 7230, 6.6): send the reply, then
+  // close_notify, and drop input until the client closes, or until the
+  // server's discard timeout. After close_notify, OpenSSL drops TLS
+  // handshake records, so a client that sends a KeyUpdate now gets an
+  // SSL error and may miss the reply; this is very rare.
+  if( discard_input )
+  {
+    my_reg_recv();
+    return;
+  }
+
   try
   {
     std::string s( read_buf(), real_len );
@@ -120,6 +140,8 @@ void Https_server_connection::recv_succeed( bool&, size_t, size_t real_len )
   {
     server->log_err_msg( std::string("Https: ") + e.what() );
     keep_alive = false;
+    discard_input = true;
+    server->start_discard_timer( this );
     schedule_response( new http::Packet(e) );  // NOLINT(cppcoreguidelines-slicing)
   }
 }
@@ -129,13 +151,21 @@ void Https_server_connection::send_succeed( bool& terminate )
 {
   response = std::string();
 
-  if( keep_alive )
+  if( discard_input )
+    reg_close_notify();
+  else if( keep_alive )
   {
     start_idle();
     my_reg_recv();
   }
   else
     terminate = reg_shutdown();
+}
+
+
+void Https_server_connection::close_notify_sent( bool& )
+{
+  my_reg_recv();
 }
 
 #ifdef _MSC_VER

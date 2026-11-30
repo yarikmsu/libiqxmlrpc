@@ -20,6 +20,17 @@ Look into ChangeLog file for full list of changes.
       by peer" or "Broken pipe" instead of the reply, and a client that
       closed its sending side right after the request (such as nc -N) got
       no reply at all.
+    * The HTTPS server now closes in the same stages after an error reply:
+      it sends the reply and close_notify, reads and drops the rest of the
+      request, and closes when the client closes, or after the discard
+      timeout. Before, a client that sent a body over the size limit of
+      Server::set_max_request_sz() usually got "SSL I/O error" or a
+      timeout instead of the 413 reply.
+    * When the HTTPS server closed a connection after the idle timeout of
+      Server::set_idle_timeout(), it kept a pointer to the deleted
+      connection. The server then used freed memory at once and used a
+      full CPU core, and could crash, also when a new connection got the
+      same socket number.
     * Each request with "Expect: 100-continue" gets a "100" reply. Before,
       on a keep-alive connection only the first one did, and the client
       waited before it sent the next body (curl: 1 s).
@@ -80,6 +91,9 @@ Look into ChangeLog file for full list of changes.
     * iqnet::Reactor_base has a new virtual function, finish_handlers(), so
       a program that subclasses it must be recompiled. Its default does
       nothing.
+    * iqnet::ssl::Reaction_connection has a new virtual function,
+      close_notify_sent(), so a program that subclasses it must be
+      recompiled. Its default closes the connection.
     * When a Server is destroyed, it unregisters every handler that is
       still registered with its reactor and calls the handler's finish().
       This includes handlers that a program registered itself through
