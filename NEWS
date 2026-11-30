@@ -90,6 +90,12 @@ Look into ChangeLog file for full list of changes.
       parsed as ""), text around CDATA kept only its last part, and CDATA
       in a method or struct member name failed the request. A value that
       is only whitespace, in CDATA or not, is still read as empty.
+    * A request or response with two different Content-Length values is
+      now rejected (HTTP 400 on the server, an Http_header_error on the
+      client), as RFC 7230 requires. Before, the last value was used. A
+      proxy in front of the server that used the first value could then
+      pass a second, hidden request (request smuggling). Repeated
+      identical values are still accepted.
 
   Compatibility notes:
     * On macOS, BSD and Windows, sockets that iqnet::Acceptor accepts are
