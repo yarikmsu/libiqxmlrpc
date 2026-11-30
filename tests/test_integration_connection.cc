@@ -24,6 +24,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <unistd.h>
 #endif
 
@@ -803,6 +804,60 @@ BOOST_AUTO_TEST_CASE(huge_discard_timeout_waits_for_the_client)
   BOOST_CHECK_MESSAGE(!stopped, "server stopped: " << error);
   BOOST_CHECK_EQUAL(released_while_open, 0);
   BOOST_CHECK_EQUAL(firewall->released.load(), 1);
+}
+
+// After an error reply the server drops input, but not without end: a
+// client that keeps sending would use the server's bandwidth until the
+// discard timeout. The server closes it after twice the size limit, and
+// not before 1 MiB: with a small limit, and with no limit.
+BOOST_AUTO_TEST_CASE(sending_client_is_closed_after_discard_limit)
+{
+  struct Case { size_t max_request_sz; int port_offset; };
+  for (const Case c : {Case{10000, 790}, Case{0, 791}, Case{4 * 1024 * 1024, 792}}) {
+    std::ostringstream log;  // outlives the server, which may write to it
+    Serial_executor_factory executors;
+    const Inet_addr addr("127.0.0.1", INTEGRATION_TEST_PORT + c.port_offset);
+    Http_server server(addr, &executors);
+    auto* firewall = new Counting_firewall;  // the server owns it
+    server.set_firewall(firewall);
+    server.set_max_request_sz(c.max_request_sz);
+    server.log_errors(&log);
+    Server_thread running(server);
+
+    Socket client = connect_when_listening(addr);
+    // A server that stops reading must fail the test, not hang it.
+    timeval send_timeout{10, 0};
+    BOOST_REQUIRE_EQUAL(::setsockopt(client.get_handler(), SOL_SOCKET, SO_SNDTIMEO,
+                                     &send_timeout, sizeof(send_timeout)), 0);
+    const std::string bad_request = "POST /RPC2 HTTP/1.0\r\nbad\r\n\r\n";
+    BOOST_REQUIRE_EQUAL(client.send(bad_request.c_str(), bad_request.size()),
+                        bad_request.size());
+    // Far more than the limit, so that the send fails once the server
+    // closes. A server that drops all of it keeps the connection open.
+    const std::string chunk(64 * 1024, 'x');
+    bool send_failed = false;
+    try {
+      for (size_t sent = 0; sent < 64 * 1024 * 1024; )
+        sent += client.send(chunk.c_str(), chunk.size());
+    } catch (const iqnet::network_error&) {
+      send_failed = true;
+    }
+
+    for (int i = 0; i < 500 && firewall->released.load() == 0; ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    const int released = firewall->released.load();
+    const bool stopped = running.stopped();
+    const std::string error = running.stop();
+    client.close();
+
+    BOOST_TEST_CONTEXT("max_request_sz=" << c.max_request_sz) {
+      BOOST_CHECK_MESSAGE(!stopped, "server stopped: " << error);
+      BOOST_CHECK(send_failed);
+      BOOST_CHECK_EQUAL(released, 1);
+      BOOST_CHECK_MESSAGE(log.str().find("discard limit") != std::string::npos,
+                          "log: " << log.str());
+    }
+  }
 }
 
 // A server frees the connections that are still open when it is

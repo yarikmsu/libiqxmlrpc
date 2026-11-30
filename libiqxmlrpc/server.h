@@ -70,6 +70,8 @@ public:
   void log_errors( std::ostream* );
 
   //! Set maximum size of incoming client's request in bytes.
+  //! After an error reply, the server also drops at most about twice this
+  //! size (at least 1 MiB) before it closes; see set_discard_timeout().
   void set_max_request_sz( size_t );
   size_t get_max_request_sz() const;
 
@@ -111,6 +113,8 @@ public:
   //! The server checks this time about once per second, so a connection
   //! may close up to 1 s late. A value too large for the clock, such as
   //! std::chrono::milliseconds::max(), waits until the client closes.
+  //! The server also closes the connection when it has dropped more than
+  //! about twice get_max_request_sz() bytes, and more than 1 MiB.
   //! Throws std::invalid_argument when the timeout is not positive.
   void set_discard_timeout(std::chrono::milliseconds timeout);
   std::chrono::milliseconds get_discard_timeout() const;

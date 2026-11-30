@@ -44,7 +44,7 @@ server.set_idle_timeout(30s);  // 30 seconds
 
 ### Discard Timeout After Error Replies
 
-After an error reply (such as 400 or 413), the HTTP and HTTPS servers read and drop the rest of the request until the client closes the connection, so that the client gets the reply and not a reset. The HTTPS server sends TLS close_notify after the reply. The discard timeout limits how long a connection stays open in this state, also when the client sends nothing. The server checks it about once per second, so a connection may close up to 1 second late.
+After an error reply (such as 400 or 413), the HTTP and HTTPS servers read and drop the rest of the request until the client closes the connection, so that the client gets the reply and not a reset. The HTTPS server sends TLS close_notify after the reply. The discard timeout limits how long a connection stays open in this state, also when the client sends nothing. The server checks it about once per second, so a connection may close up to 1 second late. The server also closes the connection when it has dropped more than about twice the `set_max_request_sz()` limit, and more than 1 MiB, so a client that keeps sending cannot use the server's bandwidth until the timeout. A client that sends more than that before it reads the reply may get a reset instead of the reply.
 
 ```cpp
 server.set_discard_timeout(5s);  // default: 30 seconds

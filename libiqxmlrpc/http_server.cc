@@ -21,8 +21,9 @@ class Http_server_connection:
   iqnet::Reactor_base* reactor = nullptr;
   //! An error reply is queued or sent: read and drop the rest of the
   //! request until the client closes, or until the server's discard
-  //! timeout closes the connection.
+  //! timeout or discard limit closes the connection.
   bool discard_input = false;
+  size_t discarded = 0;
 
 public:
   explicit Http_server_connection( const iqnet::Socket& );
@@ -117,9 +118,13 @@ void Http_server_connection::handle_input( bool& terminate )
     // connection closes in stages (RFC 7230, 6.6): handle_output() sends
     // the reply, half-closes and registers INPUT again, and input is
     // dropped until the client closes, or until the server's discard
-    // timeout.
+    // timeout or discard limit.
     if( discard_input )
+    {
+      if( discard_limit_reached( discarded, n ) )
+        terminate = true;
       return;
+    }
 
     // While a reply is queued, do not read more input: a request read now
     // would run while that reply is still being sent, and both the
