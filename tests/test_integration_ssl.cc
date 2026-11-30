@@ -924,7 +924,7 @@ public:
 
 // A blocking TLS client that sends raw bytes, for requests that
 // Client_base cannot make. It does not verify the server. Each read waits
-// at most 5 s, each write at most 10 s.
+// at most 5 s, each write at most 20 s.
 class Raw_tls_client {
   int fd_ = -1;
   SSL_CTX* ctx_ = nullptr;
@@ -948,8 +948,10 @@ public:
     timeval read_timeout{5, 0};
     BOOST_REQUIRE_EQUAL(::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO,
                                      &read_timeout, sizeof(read_timeout)), 0);
-    // A server that stops reading must fail a test, not hang it.
-    timeval send_timeout{10, 0};
+    // A server that stops reading must fail a test, not hang it. Longer
+    // than the time checks in the tests, so that a write that fails by
+    // timeout is not taken for a close by the server.
+    timeval send_timeout{20, 0};
     BOOST_REQUIRE_EQUAL(::setsockopt(fd_, SOL_SOCKET, SO_SNDTIMEO,
                                      &send_timeout, sizeof(send_timeout)), 0);
     ctx_ = SSL_CTX_new(TLS_client_method());
