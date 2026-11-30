@@ -18,8 +18,9 @@ class Https_server_connection:
 {
   //! An error reply is queued or sent: read and drop the rest of the
   //! request until the client closes, or until the server's discard
-  //! timeout closes the connection.
+  //! timeout or discard limit closes the connection.
   bool discard_input = false;
+  size_t discarded = 0;
 
 public:
   explicit Https_server_connection( const iqnet::Socket& );
@@ -105,19 +106,23 @@ void Https_server_connection::accept_succeed()
 }
 
 
-void Https_server_connection::recv_succeed( bool&, size_t, size_t real_len )
+void Https_server_connection::recv_succeed( bool& terminate, size_t, size_t real_len )
 {
   // The connection closes after an error reply. Closing it while the
   // client still sends resets it, and a client that sends the whole
   // request before it reads gets the reset instead of the reply. So the
   // connection closes in stages (RFC 7230, 6.6): send the reply, then
   // close_notify, and drop input until the client closes, or until the
-  // server's discard timeout. After close_notify, OpenSSL drops TLS
-  // handshake records, so a client that sends a KeyUpdate now gets an
-  // SSL error and may miss the reply; this is very rare.
+  // server's discard timeout or discard limit. After close_notify,
+  // OpenSSL drops TLS handshake records, so a client that sends a
+  // KeyUpdate now gets an SSL error and may miss the reply; this is very
+  // rare.
   if( discard_input )
   {
-    my_reg_recv();
+    if( discard_limit_reached( discarded, real_len ) )
+      terminate = true;
+    else
+      my_reg_recv();
     return;
   }
 

@@ -110,6 +110,13 @@ protected:
 
   virtual void do_schedule_response() = 0;
 
+  //! After an error reply, a connection drops its input until the client
+  //! closes. Adds n bytes to `dropped`, and returns true when the total
+  //! is more than twice Server::get_max_request_sz(), and more than 1 MiB:
+  //! the connection must then close, so that a client cannot use the
+  //! server's bandwidth until the discard timeout.
+  bool discard_limit_reached( size_t& dropped, size_t n ) const;
+
   //! Invalidate the connection guard before destroying the connection.
   void invalidate_guard();
 

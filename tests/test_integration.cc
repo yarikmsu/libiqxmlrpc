@@ -798,7 +798,9 @@ BOOST_FIXTURE_TEST_CASE(too_large_request_gets_413_not_a_reset, IntegrationFixtu
 {
     for (int threads : {1, 4}) {
         start_server(threads, 756 + threads);
-        server().set_max_request_sz(10000);
+        // Over the limit, but under twice the limit: the server drops that
+        // much input after the error reply before it closes.
+        server().set_max_request_sz(3 * 1024 * 1024);
 
         auto client = create_client();
         BOOST_CHECK_EXCEPTION(
@@ -866,7 +868,10 @@ BOOST_FIXTURE_TEST_CASE(streaming_client_gets_413_while_sending, IntegrationFixt
 {
     for (int threads : {1, 4}) {
         start_server(threads, 772 + threads);
-        server().set_max_request_sz(10000);
+        // The body is endless. The limit is large, so that the server does
+        // not reach its discard limit (twice this) and reset the connection
+        // before the client has read the reply.
+        server().set_max_request_sz(64 * 1024 * 1024);
 
         iqnet::Socket sock;
         sock.connect(iqnet::Inet_addr("127.0.0.1", port_));
@@ -882,12 +887,11 @@ BOOST_FIXTURE_TEST_CASE(streaming_client_gets_413_while_sending, IntegrationFixt
                 // The server closed the connection.
             }
         };
+        // The headers go out before any sender starts: a body chunk sent
+        // first would make the request line garbage and get a 400.
+        send_all(sock, post_headers(1024 * 1024 * 1024, "Connection: close\r\n") + chunk);
         std::vector<std::thread> senders;
-        senders.emplace_back([&] {
-            send_all(sock, post_headers(1024 * 1024 * 1024, "Connection: close\r\n") + chunk);
-            send_body();
-        });
-        for (int i = 0; i < 3; ++i)
+        for (int i = 0; i < 4; ++i)
             senders.emplace_back(send_body);
 
         std::string resp;

@@ -12,6 +12,7 @@
 #include <csignal>
 #include <netinet/in.h>
 #include <poll.h>
+#include <sstream>
 #include <string>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -923,7 +924,7 @@ public:
 
 // A blocking TLS client that sends raw bytes, for requests that
 // Client_base cannot make. It does not verify the server. Each read waits
-// at most 5 s.
+// at most 5 s, each write at most 10 s.
 class Raw_tls_client {
   int fd_ = -1;
   SSL_CTX* ctx_ = nullptr;
@@ -947,6 +948,10 @@ public:
     timeval read_timeout{5, 0};
     BOOST_REQUIRE_EQUAL(::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO,
                                      &read_timeout, sizeof(read_timeout)), 0);
+    // A server that stops reading must fail a test, not hang it.
+    timeval send_timeout{10, 0};
+    BOOST_REQUIRE_EQUAL(::setsockopt(fd_, SOL_SOCKET, SO_SNDTIMEO,
+                                     &send_timeout, sizeof(send_timeout)), 0);
     ctx_ = SSL_CTX_new(TLS_client_method());
     BOOST_REQUIRE(ctx_);
     ssl_ = SSL_new(ctx_);
@@ -971,6 +976,19 @@ public:
     ERR_clear_error();
     BOOST_REQUIRE_EQUAL(SSL_write(ssl_, data.data(), static_cast<int>(data.size())),
                         static_cast<int>(data.size()));
+  }
+
+  // Writes `total` bytes in parts. Returns false when a write fails, for
+  // example because the server has closed the connection.
+  bool try_write(size_t total)
+  {
+    const std::string chunk(64 * 1024, 'x');
+    for (size_t sent = 0; sent < total; sent += chunk.size()) {
+      ERR_clear_error();
+      if (SSL_write(ssl_, chunk.data(), static_cast<int>(chunk.size())) <= 0)
+        return false;
+    }
+    return true;
   }
 
   // Reads until reading stops. ssl_error tells why: SSL_ERROR_ZERO_RETURN
@@ -1065,7 +1083,9 @@ BOOST_FIXTURE_TEST_CASE(https_too_large_request_gets_413_not_a_reset, HttpsInteg
   BOOST_REQUIRE(setup_ssl_context());
   Scoped_sigpipe_ignore no_sigpipe;
   start_server(741);
-  server_->set_max_request_sz(10000);
+  // Over the limit, but under twice the limit: the server drops that much
+  // input after the error reply before it closes.
+  server_->set_max_request_sz(768 * 1024);
 
   const int rounds = 10;
   int got_413 = 0;
@@ -1107,9 +1127,10 @@ BOOST_FIXTURE_TEST_CASE(https_error_reply_then_close_after_discard_timeout,
 
   Raw_tls_client client(port());
   // The server sees the error after this point, and its discard deadline
-  // is 300 ms after the error, so no close comes before 300 ms.
+  // is 300 ms after the error, so no close comes before 300 ms. The body
+  // part is under the discard limit (twice the size limit).
   const auto start = std::chrono::steady_clock::now();
-  client.write(too_large_header + std::string(64 * 1024, 'x'));
+  client.write(too_large_header + std::string(8 * 1024, 'x'));
   int ssl_error = 0;
   const std::string reply = client.read_all(ssl_error);
   BOOST_CHECK_MESSAGE(reply.find("HTTP/1.1 413") == 0, "reply: " << reply);
@@ -1140,6 +1161,38 @@ BOOST_FIXTURE_TEST_CASE(https_error_reply_closes_when_client_closes, HttpsIntegr
   client.send_close_notify();
   BOOST_CHECK(client.wait_for_tcp_close());
   BOOST_CHECK_LT(ms_since(start), 2000.0);
+}
+
+// A client that keeps sending after the error reply is closed after twice
+// the size limit (here the 1 MiB floor), long before the discard timeout.
+BOOST_FIXTURE_TEST_CASE(https_sending_client_is_closed_after_discard_limit,
+                        HttpsIntegrationFixture)
+{
+  BOOST_REQUIRE(setup_ssl_context());
+  Scoped_sigpipe_ignore no_sigpipe;
+  std::ostringstream log;
+  start_server(744);
+  server_->set_max_request_sz(10000);
+  server_->set_discard_timeout(std::chrono::seconds(30));
+  server_->log_errors(&log);
+  // If a check stops the test early, the fixture destroys the server
+  // after log is gone; the server must not write to it then.
+  struct Detach_log {
+    std::unique_ptr<iqxmlrpc::Https_server>& server;
+    ~Detach_log() { if (server) server->log_errors(nullptr); }
+  } detach_log{server_};
+
+  Raw_tls_client client(port());
+  const auto start = std::chrono::steady_clock::now();
+  client.write(too_large_header);
+  // Far more than the limit, so that a write fails once the server closes.
+  // A server that drops all of it keeps the connection open.
+  BOOST_CHECK(!client.try_write(64 * 1024 * 1024));
+  BOOST_CHECK_LT(ms_since(start), 10000.0);
+
+  stop_server();  // so that the server thread does not write while log is read
+  BOOST_CHECK_MESSAGE(log.str().find("discard limit") != std::string::npos,
+                      "log: " << log.str());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

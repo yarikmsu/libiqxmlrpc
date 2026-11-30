@@ -1,12 +1,15 @@
 //  Libiqxmlrpc - an object-oriented XML-RPC solution.
 //  Copyright (C) 2011 Anton Dedov
 
+#include <algorithm>
 #include <cstdio>
+#include <limits>
 #include <memory>
 
 #include "server_conn.h"
 #include "auth_plugin.h"
 #include "http_errors.h"
+#include "safe_math.h"
 #include "server.h"
 
 using namespace iqxmlrpc;
@@ -129,6 +132,26 @@ void Server_connection::start_idle()
   std::lock_guard<std::mutex> lock(idle_mutex_);
   is_waiting_input_ = true;
   idle_since_ = std::chrono::steady_clock::now();
+}
+
+
+bool Server_connection::discard_limit_reached( size_t& dropped, size_t n ) const
+{
+  // After a 413 the server drops the whole body, which is over the size
+  // limit. Twice the limit, and at least 1 MiB, lets a client whose body
+  // is up to that large still get the reply, and not a reset.
+  constexpr size_t no_end = std::numeric_limits<size_t>::max();
+  constexpr size_t floor = size_t{1024} * 1024;
+  const size_t max_sz = server->get_max_request_sz();
+  const size_t twice = safe_math::would_overflow_mul( max_sz, 2 ) ? no_end : 2 * max_sz;
+  const size_t limit = std::max( twice, floor );
+  dropped = safe_math::would_overflow_add( dropped, n ) ? no_end : dropped + n;
+  if( dropped <= limit )
+    return false;
+
+  server->log_err_msg( "Connection discard limit reached for " +
+                       peer_addr.get_host_name() );
+  return true;
 }
 
 

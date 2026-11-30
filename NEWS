@@ -15,7 +15,11 @@ Look into ChangeLog file for full list of changes.
       the connection in stages (RFC 7230, 6.6): it stops sending after the
       reply, and closes when the client does. When the client neither
       sends nor closes, the server closes the connection after the time
-      set with the new Server::set_discard_timeout() (default 30 s).
+      set with the new Server::set_discard_timeout() (default 30 s). It
+      also closes the connection when it has dropped more than about
+      twice the limit of Server::set_max_request_sz(), and more than
+      1 MiB, so a client cannot keep sending until the timeout. A client
+      that sends more than that before it reads may still get a reset.
       Before, a client that was still sending could get "Connection reset
       by peer" or "Broken pipe" instead of the reply, and a client that
       closed its sending side right after the request (such as nc -N) got
