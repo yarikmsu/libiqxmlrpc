@@ -152,7 +152,12 @@ public:
 #if (LIBXML_VERSION < 20703)
 #define XML_PARSE_HUGE 0
 #endif
-    reader = xmlReaderForMemory(buf2, sz, nullptr, nullptr, XML_PARSE_NONET | XML_PARSE_HUGE);
+    // XML_PARSE_NOCDATA: CDATA is text. Without it, libxml2 reports a
+    // CDATA section as a node of its own type, which the text checks
+    // below do not see, so its value was lost. With it, CDATA also joins
+    // the text next to it, so "x<![CDATA[y]]>z" is one text node.
+    reader = xmlReaderForMemory(buf2, sz, nullptr, nullptr,
+                                XML_PARSE_NONET | XML_PARSE_HUGE | XML_PARSE_NOCDATA);
     if (!reader) {
       throw Parse_error("Failed to create XML reader");
     }
