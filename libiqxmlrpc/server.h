@@ -64,6 +64,9 @@ public:
   void enable_introspection();
 
   //! Set stream to log errors. Transfer NULL to turn loggin off.
+  //! The stream must stay valid until the Server is destroyed, or until
+  //! log_errors() is called with another stream: the destructor may write
+  //! to it when it closes connections that are still open.
   void log_errors( std::ostream* );
 
   //! Set maximum size of incoming client's request in bytes.

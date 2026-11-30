@@ -281,6 +281,11 @@ BOOST_FIXTURE_TEST_CASE(firewall_release_exception_is_caught, IntegrationFixture
     BOOST_CHECK_EQUAL(r.value().get_string(), "still alive");
   }
 
+  // Stop the server while log_stream lives: ~Server() closes the last
+  // connection, whose release() throws and is logged. Stopping first also
+  // keeps the server thread from writing while the log is read.
+  stop_server();
+
   // Error should have been logged
   std::string log = log_stream.str();
   BOOST_CHECK_MESSAGE(log.find("release failed") != std::string::npos,
