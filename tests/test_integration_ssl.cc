@@ -6,7 +6,9 @@
 #include <boost/test/unit_test.hpp>
 
 #include <arpa/inet.h>
+#include <cerrno>
 #include <chrono>
+#include <csignal>
 #include <netinet/in.h>
 #include <string>
 #include <sys/socket.h>
@@ -891,10 +893,31 @@ BOOST_FIXTURE_TEST_CASE(https_shutdown_survives_poisoned_queue,
 BOOST_AUTO_TEST_SUITE_END()
 
 //=============================================================================
-// Closing HTTPS connections
+// Closing HTTPS connections: idle timeout, and the staged close after an
+// error reply
 //=============================================================================
 
 namespace {
+
+// Ignores SIGPIPE while it lives. On Linux, a TLS write to a socket that
+// the server has closed raises SIGPIPE, which would kill the test process
+// instead of failing the check.
+class Scoped_sigpipe_ignore {
+  struct sigaction old_{};
+
+public:
+  Scoped_sigpipe_ignore()
+  {
+    struct sigaction ignore{};
+    ignore.sa_handler = SIG_IGN;
+    sigemptyset(&ignore.sa_mask);
+    ::sigaction(SIGPIPE, &ignore, &old_);
+  }
+  ~Scoped_sigpipe_ignore() { ::sigaction(SIGPIPE, &old_, nullptr); }
+
+  Scoped_sigpipe_ignore(const Scoped_sigpipe_ignore&) = delete;
+  Scoped_sigpipe_ignore& operator=(const Scoped_sigpipe_ignore&) = delete;
+};
 
 // A blocking TLS client that sends raw bytes, for requests that
 // Client_base cannot make. It does not verify the server. Each read waits
@@ -976,6 +999,19 @@ public:
   }
 };
 
+const std::string too_large_header =
+  "POST /RPC2 HTTP/1.1\r\n"
+  "Host: localhost\r\n"
+  "Content-Type: text/xml\r\n"
+  "Content-Length: 1000000\r\n"
+  "\r\n";
+
+double ms_since(std::chrono::steady_clock::time_point start)
+{
+  return std::chrono::duration<double, std::milli>(
+    std::chrono::steady_clock::now() - start).count();
+}
+
 } // namespace
 
 BOOST_AUTO_TEST_SUITE(https_close_tests)
@@ -1004,6 +1040,90 @@ BOOST_FIXTURE_TEST_CASE(https_serves_connection_after_idle_close, HttpsIntegrati
   client->set_timeout(5);
   BOOST_CHECK_EQUAL(client->execute("echo", Value("second")).value().get_string(),
                     "second");
+}
+
+// A client that sends a body over the size limit must get the 413, not a
+// reset: the server must not close while the client still sends.
+BOOST_FIXTURE_TEST_CASE(https_too_large_request_gets_413_not_a_reset, HttpsIntegrationFixture)
+{
+  BOOST_REQUIRE(setup_ssl_context());
+  Scoped_sigpipe_ignore no_sigpipe;
+  start_server(741);
+  server_->set_max_request_sz(10000);
+
+  const int rounds = 10;
+  int got_413 = 0;
+  std::string other;
+  for (int i = 0; i < rounds; ++i) {
+    try {
+      auto client = create_client();
+      client->set_timeout(10);
+      client->execute("echo", Value(std::string(1024 * 1024, 'x')));
+      other = "no error";
+    } catch (const http::Error_response& e) {
+      if (e.response_header()->code() == 413)
+        ++got_413;
+      else
+        other = e.what();
+    } catch (const std::exception& e) {
+      other = e.what();
+    }
+  }
+  BOOST_CHECK_MESSAGE(got_413 == rounds,
+    got_413 << " of " << rounds << " requests got 413; another result: " << other);
+  auto client = create_client();
+  client->set_timeout(5);
+  BOOST_CHECK_EQUAL(client->execute("echo", Value("after")).value().get_string(), "after");
+}
+
+// After the error reply the server sends close_notify, so a client that
+// reads to the end sees the end at once. The server drops the body that
+// the client sends, and closes a client that never closes after the
+// discard timeout, not at once.
+BOOST_FIXTURE_TEST_CASE(https_error_reply_then_close_after_discard_timeout,
+                        HttpsIntegrationFixture)
+{
+  BOOST_REQUIRE(setup_ssl_context());
+  Scoped_sigpipe_ignore no_sigpipe;
+  start_server(742);
+  server_->set_max_request_sz(10000);
+  server_->set_discard_timeout(std::chrono::milliseconds(300));
+
+  Raw_tls_client client(port());
+  // The server sees the error after this point, and its discard deadline
+  // is 300 ms after the error, so no close comes before 300 ms.
+  const auto start = std::chrono::steady_clock::now();
+  client.write(too_large_header + std::string(64 * 1024, 'x'));
+  int ssl_error = 0;
+  const std::string reply = client.read_all(ssl_error);
+  BOOST_CHECK_MESSAGE(reply.find("HTTP/1.1 413") == 0, "reply: " << reply);
+  BOOST_CHECK_EQUAL(ssl_error, SSL_ERROR_ZERO_RETURN);
+
+  BOOST_CHECK(client.wait_for_tcp_close());
+  BOOST_CHECK_GE(ms_since(start), 300.0);
+}
+
+// When the client answers close_notify with its own, the server closes at
+// once and does not wait for the discard timeout.
+BOOST_FIXTURE_TEST_CASE(https_error_reply_closes_when_client_closes, HttpsIntegrationFixture)
+{
+  BOOST_REQUIRE(setup_ssl_context());
+  Scoped_sigpipe_ignore no_sigpipe;
+  start_server(743);
+  server_->set_max_request_sz(10000);
+  server_->set_discard_timeout(std::chrono::seconds(30));
+
+  Raw_tls_client client(port());
+  client.write(too_large_header);
+  int ssl_error = 0;
+  const std::string reply = client.read_all(ssl_error);
+  BOOST_CHECK_MESSAGE(reply.find("HTTP/1.1 413") == 0, "reply: " << reply);
+  BOOST_REQUIRE_EQUAL(ssl_error, SSL_ERROR_ZERO_RETURN);
+
+  const auto start = std::chrono::steady_clock::now();
+  client.send_close_notify();
+  BOOST_CHECK(client.wait_for_tcp_close());
+  BOOST_CHECK_LT(ms_since(start), 2000.0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

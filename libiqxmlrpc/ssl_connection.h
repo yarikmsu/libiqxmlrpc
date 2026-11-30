@@ -96,6 +96,10 @@ protected:
   //! Non-throwing SSL shutdown (P3 optimization).
   SslIoResult try_ssl_shutdown_nonblock();
 
+  //! Send close_notify without waiting for the peer's close_notify.
+  /*! The connection can still read after it. Call again after WANT_WRITE. */
+  SslIoResult try_send_close_notify();
+
 private:
   //! Apply SNI and hostname verification to the SSL object before handshake.
   void prepare_hostname_for_connect();
@@ -111,7 +115,7 @@ private:
 class LIBIQXMLRPC_API Reaction_connection: public ssl::Connection {
   Reactor_base* reactor;
 
-  enum State : std::uint8_t { EMPTY, ACCEPTING, CONNECTING, READING, WRITING, SHUTDOWN };
+  enum State : std::uint8_t { EMPTY, ACCEPTING, CONNECTING, READING, WRITING, SHUTDOWN, CLOSE_NOTIFY };
   State state = EMPTY;
 
   char* recv_buf = nullptr;
@@ -137,7 +141,7 @@ public:
 
 private:
   void switch_state( bool& terminate );
-  void handle_io_result( SslIoResult result );
+  void handle_io_result( SslIoResult result, bool& terminate );
   void try_send();
   size_t try_recv();
 
@@ -150,6 +154,9 @@ protected:
   void reg_connect();
   void reg_send( const char*, size_t );
   void reg_recv( char*, size_t );
+  //! Send close_notify, then call close_notify_sent(). Unlike
+  //! reg_shutdown(), it does not wait for the peer's close_notify.
+  void reg_close_notify();
   //! Remove this connection from the reactor, so that it can be deleted
   //! outside of a reactor event.
   void cancel_events();
@@ -158,6 +165,8 @@ protected:
   virtual void accept_succeed()  {};
   //! Overwrite it for client connection.
   virtual void connect_succeed() {};
+  //! Called when reg_close_notify() is done. Default: close.
+  virtual void close_notify_sent( bool& terminate ) { terminate = true; }
 
   virtual void recv_succeed( bool& terminate, size_t req_len, size_t real_len ) = 0;
   virtual void send_succeed( bool& terminate ) = 0;

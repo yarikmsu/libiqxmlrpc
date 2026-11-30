@@ -101,10 +101,10 @@ public:
   std::chrono::milliseconds get_idle_timeout() const;
 
   //! Set how long the server waits for the client after an error reply.
-  //! After an error reply (such as 400 or 413), the HTTP server reads and
-  //! drops the rest of the request until the client closes the connection,
-  //! so that the client gets the reply and not a reset. When this time
-  //! passes first, the server closes the connection. Default: 30 s.
+  //! After an error reply (such as 400 or 413), the server reads and drops
+  //! the rest of the request until the client closes the connection, so
+  //! that the client gets the reply and not a reset. When this time passes
+  //! first, the server closes the connection. Default: 30 s.
   //! The server checks this time about once per second, so a connection
   //! may close up to 1 s late. A value too large for the clock, such as
   //! std::chrono::milliseconds::max(), waits until the client closes.
