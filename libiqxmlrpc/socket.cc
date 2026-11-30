@@ -3,6 +3,7 @@
 
 #include <cerrno>
 #include <limits>
+#include <new>
 #include "socket.h"
 #include "net_except.h"
 
@@ -188,7 +189,20 @@ bool Socket::try_accept( Socket& accepted, int& sys_errno )
     return false;
   }
 
-  accepted = Socket( new_sock, Inet_addr(addr) );
+  try {
+    accepted = Socket( new_sock, Inet_addr(addr) );
+  }
+  catch( const std::bad_alloc& )
+  {
+    Socket( new_sock, Inet_addr() ).close();
+#ifdef WIN32
+    sys_errno = WSAENOBUFS;
+#else
+    sys_errno = ENOMEM;
+#endif
+    return false;
+  }
+
   accepted.set_nodelay(true);  // Enable TCP_NODELAY for RPC workloads
   return true;
 }
