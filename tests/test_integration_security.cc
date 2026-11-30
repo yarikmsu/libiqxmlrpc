@@ -259,6 +259,12 @@ BOOST_FIXTURE_TEST_CASE(firewall_release_exception_is_caught, IntegrationFixture
   std::ostringstream log_stream;
   start_server(1, 85);
   server().log_errors(&log_stream);
+  // If the test stops early (execute() throws), the fixture destroys the
+  // server after log_stream is gone; the server must not write to it then.
+  struct Detach_log {
+    std::unique_ptr<iqxmlrpc::Http_server>& server;
+    ~Detach_log() { if (server) server->log_errors(nullptr); }
+  } detach_log{server_};
   server().set_firewall(new ThrowingReleaseFirewall());
 
   // grant() returns true, so the request succeeds.
