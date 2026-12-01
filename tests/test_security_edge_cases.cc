@@ -407,11 +407,10 @@ BOOST_AUTO_TEST_CASE(mixed_line_endings)
 }
 
 // Test: Unix-style line endings only
-// NOTE: Unix-style line endings (\n\n) are accepted for interoperability with
-// non-compliant clients. This is intentional behavior.
+// NOTE: a header whose lines all end with LF alone is accepted for
+// interoperability with non-compliant clients (RFC 7230, 3.5).
 BOOST_AUTO_TEST_CASE(unix_line_endings)
 {
-  // Request with \n\n separator (Unix-style)
   std::string raw_request =
     "POST /RPC2 HTTP/1.1\n"
     "Content-Type: text/xml\n"
@@ -419,22 +418,10 @@ BOOST_AUTO_TEST_CASE(unix_line_endings)
     "\n"
     "body";
 
-  bool parsed = false;
-  try {
-    http::Request_header header(http::HTTP_CHECK_WEAK, raw_request);
-    parsed = true;
-    // Verify header parsed correctly
-    BOOST_CHECK_EQUAL(header.content_length(), 4u);
-  } catch (const http::Malformed_packet&) {
-    // Also acceptable if rejected for strict compliance
-    parsed = false;
-  } catch (const std::exception& e) {
-    BOOST_TEST_MESSAGE("Unexpected exception: " << e.what());
-    parsed = false;
-  }
-  BOOST_TEST_MESSAGE("Unix line endings: " << (parsed ? "parsed" : "rejected"));
-  // The test passes regardless of behavior - we're documenting, not enforcing
-  BOOST_CHECK(true);  // Behavior is documented and consistent
+  http::Packet_reader reader;
+  auto pkt = reader.read_request(raw_request);
+  BOOST_REQUIRE(pkt != nullptr);
+  BOOST_CHECK_EQUAL(pkt->content(), "body");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
