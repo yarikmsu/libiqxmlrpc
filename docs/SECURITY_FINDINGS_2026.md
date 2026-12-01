@@ -200,7 +200,7 @@
 | Area | Why |
 |------|-----|
 | XXE / Billion Laughs | `XML_PARSER_SUBST_ENTITIES=0` + `XML_PARSE_NONET` |
-| CRLF Header Injection | `validate_header()` on all `set_option()`: name must be a token, value has no CR or LF |
+| CRLF Header Injection | `validate_header()` on all `set_option()`: name must be a token, value has no control character other than a tab |
 | Protocol Downgrade | `TLS1_2_VERSION` minimum enforced |
 | Timing Attack on Auth | `constant_time_compare()` provided |
 | Weak Cipher Suites | ECDHE+AES-GCM+CHACHA20 only |

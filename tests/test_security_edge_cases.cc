@@ -42,6 +42,7 @@ BOOST_AUTO_TEST_CASE(content_length_uint_max)
   // UINT_MAX as Content-Length
   std::string raw_request =
     "POST /RPC2 HTTP/1.1\r\n"
+    "Host: localhost\r\n"
     "Content-Type: text/xml\r\n"
     "Content-Length: 4294967295\r\n"
     "\r\n";
@@ -388,6 +389,7 @@ BOOST_AUTO_TEST_CASE(mixed_line_endings)
   // CRLF lines, then an empty line with LF alone ("\r\n\n")
   std::string raw_request =
     "POST /RPC2 HTTP/1.1\r\n"
+    "Host: localhost\r\n"
     "Content-Type: text/xml\r\n"
     "Content-Length: 4\r\n"
     "\n"
@@ -400,6 +402,7 @@ BOOST_AUTO_TEST_CASE(mixed_line_endings)
   // rejected too: every other reader takes it as body.
   BOOST_CHECK_THROW(http::Request_header(http::HTTP_CHECK_WEAK,
                                          "POST /RPC2 HTTP/1.1\r\n"
+                                         "Host: localhost\r\n"
                                          "Content-Length: 4\r\n"
                                          "\r\n"
                                          "body"),
@@ -413,6 +416,7 @@ BOOST_AUTO_TEST_CASE(unix_line_endings)
 {
   std::string raw_request =
     "POST /RPC2 HTTP/1.1\n"
+    "Host: localhost\n"
     "Content-Type: text/xml\n"
     "Content-Length: 4\n"
     "\n"

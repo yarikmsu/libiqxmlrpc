@@ -45,8 +45,9 @@ protected:
   //! \throws  iqxmlrpc::http::Http_header_error  if a response header line is ambiguous (a
   //!           name that is empty or not a token, which includes whitespace before the colon;
   //!           a CR without LF; mixed CRLF and LF line ends; whitespace at the start of the
-  //!           first header line), if it has two different Content-Length values or more than
-  //!           one Host, or if it includes a Transfer-Encoding header (not supported by this
+  //!           first header line; a control character other than a tab in a value), if it
+  //!           has two different Content-Length values or more than one Host or
+  //!           Authorization, or if it includes a Transfer-Encoding header (not supported by this
   //!           implementation). Note: this type is an Error_response with code 400; here it
   //!           describes the response, not a 400 sent by the server.
   //! \throws  iqxmlrpc::http::Length_required    if the response header contains no Content-Length.

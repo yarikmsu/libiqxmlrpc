@@ -53,6 +53,7 @@ public:
   //! Set a custom server header (e.g., "MyServer/1.0").
   /*! Call before creating any Response_header instances.
       \param header Custom server identifier (empty to use default)
+      \throws Http_header_error if it has a control character other than a tab.
   */
   static void set_server_header(const std::string& header);
 
@@ -74,6 +75,7 @@ public:
   //! Set a custom Content-Security-Policy header.
   /*! SECURITY: Helps prevent XSS attacks by restricting resource loading.
       \param policy CSP policy string (empty to disable, e.g., "default-src 'self'")
+      \throws Http_header_error if it has a control character other than a tab.
   */
   static void set_content_security_policy(const std::string& policy);
 
