@@ -118,10 +118,9 @@ constexpr std::array<bool, 256> tchar_table = make_tchar_table();
 inline void validate_header(const std::string& name, const std::string& value) {
   if (name.empty())
     throw Http_header_error("empty header name");
-  for (char c : name) {
-    if (!tchar_table[static_cast<unsigned char>(c)])
-      throw Http_header_error("invalid character in header name");
-  }
+  if (!std::all_of(name.begin(), name.end(),
+                   [](unsigned char c) { return tchar_table[c]; }))
+    throw Http_header_error("invalid character in header name");
   if (value.find_first_of("\r\n") != std::string::npos) {
     throw Http_header_error("Header value contains invalid CRLF characters");
   }
@@ -353,10 +352,10 @@ void Header::parse(const std::string& s, bool join_folded_lines)
     // Lowercase name. set_option() checks that it is a token, so whitespace
     // before the colon (RFC 7230, 3.2.4) is rejected too.
     opt_name.assign(pos, colon);
-    for (char& c : opt_name) {
-      // Fast ASCII lowercase: 'A'-'Z' have bit 5 clear, 'a'-'z' have it set
-      if (c >= 'A' && c <= 'Z') c |= 0x20;
-    }
+    // Fast ASCII lowercase: 'A'-'Z' have bit 5 clear, 'a'-'z' have it set
+    std::transform(opt_name.begin(), opt_name.end(), opt_name.begin(), [](char c) {
+      return (c >= 'A' && c <= 'Z') ? static_cast<char>(c | 0x20) : c;
+    });
 
     std::string opt_value = trimmed(colon + 1, line_end);
 
