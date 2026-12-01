@@ -174,7 +174,7 @@
 - **Category:** Input Validation — Header Injection (CWE-113)
 - **Affected:** `libiqxmlrpc/http.cc:490`
 - **Description:** `Header::get_headers()` copies ALL parsed headers to the method handler's `XHeaders` map. Applications use custom headers without the `x-*` prefix, so filtering by prefix would break existing deployments.
-- **Impact:** Negligible. Header total size is bounded by `header_max_sz` (16KB default), CRLF injection is blocked by `validate_header_crlf()`, and the `XHeaders` map is a per-request copy.
+- **Impact:** Negligible. Header total size is bounded by `header_max_sz` (16KB default), CRLF injection is blocked by `validate_header()`, and the `XHeaders` map is a per-request copy.
 - **Resolution:** Won't fix. Forwarding all headers is by design — applications rely on non-`x-*` headers. The 16KB header size limit bounds both count and total size, making namespace pollution impractical. Renamed `Header::get_xheaders()`/`set_xheaders()` to `Header::get_headers()`/`set_headers()` to eliminate the naming mismatch that implied `x-*` filtering.
 
 ### #17: Unbounded Method Name Length — FIXED
@@ -200,7 +200,7 @@
 | Area | Why |
 |------|-----|
 | XXE / Billion Laughs | `XML_PARSER_SUBST_ENTITIES=0` + `XML_PARSE_NONET` |
-| CRLF Header Injection | `validate_header_crlf()` on all `set_option()` |
+| CRLF Header Injection | `validate_header()` on all `set_option()`: name must be a token, value has no CR or LF |
 | Protocol Downgrade | `TLS1_2_VERSION` minimum enforced |
 | Timing Attack on Auth | `constant_time_compare()` provided |
 | Weak Cipher Suites | ECDHE+AES-GCM+CHACHA20 only |

@@ -578,6 +578,16 @@ void benchmark_http_header_parsing() {
     http::Request_header hdr(http::HTTP_CHECK_WEAK, large_header);
     perf::do_not_optimize(hdr);
   });
+
+  // Whole request through Packet_reader: finding the end of the header,
+  // then parsing it (one read, as for a small request).
+  std::string request_packet = request_header + "\r\n\r\n" + std::string(256, 'x');
+
+  PERF_BENCHMARK("perf_http_packet_read", ITERS, {
+    http::Packet_reader reader;
+    auto packet = reader.read_request(request_packet);
+    perf::do_not_optimize(packet);
+  });
 }
 
 // ============================================================================
