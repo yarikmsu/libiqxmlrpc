@@ -875,6 +875,10 @@ BOOST_FIXTURE_TEST_CASE(ambiguous_header_lines_return_400, IntegrationFixture)
         "Content-Length: 5\r\nHost: localhost\r\n",  // second Host
         "X-A: 1\nContent-Length: 5\r\n",             // LF among CRLF lines
         "Content-Length: 5\n",                       // last line ends with LF
+        "Authorization: Basic YTpi\r\n"
+        "Authorization: Basic Yzpk\r\n"
+        "Content-Length: 5\r\n",                     // second Authorization
+        "X-A: a\vb\r\nContent-Length: 5\r\n",        // control byte in a value
     };
 
     for (const char* bad : bad_lines) {
@@ -892,6 +896,28 @@ BOOST_FIXTURE_TEST_CASE(ambiguous_header_lines_return_400, IntegrationFixture)
 
     auto client = create_client();
     BOOST_CHECK_EQUAL(client->execute("echo", Value("after")).value().get_string(), "after");
+}
+
+// An HTTP/1.1 request without Host gets 400 (RFC 7230, 5.4). The same
+// request as HTTP/1.0 is served, as HTTP/1.0 has no Host rule.
+BOOST_FIXTURE_TEST_CASE(http11_request_without_host_returns_400, IntegrationFixture)
+{
+    start_server(1, 131);
+
+    const std::string body =
+        "<?xml version=\"1.0\"?><methodCall><methodName>echo</methodName>"
+        "<params><param><value>hi</value></param></params></methodCall>";
+    const std::string rest =
+        "\r\nContent-Type: text/xml\r\nContent-Length: " +
+        std::to_string(body.size()) + "\r\n\r\n" + body;
+
+    std::string response =
+        send_raw_http_until_eof("127.0.0.1", port_, "POST /RPC2 HTTP/1.1" + rest);
+    BOOST_CHECK_MESSAGE(response.rfind("HTTP/1.1 400", 0) == 0, "response: " << response);
+    BOOST_CHECK_EQUAL(count_status_lines(response), 1u);
+
+    response = send_raw_http_until_eof("127.0.0.1", port_, "POST /RPC2 HTTP/1.0" + rest);
+    BOOST_CHECK_MESSAGE(response.rfind("HTTP/1.1 200", 0) == 0, "response: " << response);
 }
 
 // A client that sends its request and then half-closes (nc -N, or

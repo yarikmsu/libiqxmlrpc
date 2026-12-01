@@ -620,7 +620,7 @@ BOOST_AUTO_TEST_CASE(request_header_with_query_string)
 
 BOOST_AUTO_TEST_CASE(request_header_minimal)
 {
-    std::string raw_header = "POST / HTTP/1.1\r\ncontent-length: 0";
+    std::string raw_header = "POST / HTTP/1.1\r\nhost: localhost\r\ncontent-length: 0";
     Request_header hdr(HTTP_CHECK_WEAK, raw_header);
     BOOST_CHECK_EQUAL(hdr.uri(), "/");
 }
@@ -1638,8 +1638,13 @@ BOOST_AUTO_TEST_CASE(bare_cr_between_headers_throws)
 
 BOOST_AUTO_TEST_CASE(bare_cr_after_request_line_throws)
 {
+    // A second Host line would add its own reason to throw, so the test
+    // checks the reason instead.
     std::string raw_header = "POST /RPC2 HTTP/1.1\rhost: localhost\r\ncontent-length: 5";
-    BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+    BOOST_CHECK_EXCEPTION(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error,
+        [](const Http_header_error& e) {
+            return std::string(e.what()).find("CR without LF") != std::string::npos;
+        });
 }
 
 BOOST_AUTO_TEST_CASE(cr_as_last_byte_throws)
@@ -1667,7 +1672,7 @@ BOOST_AUTO_TEST_CASE(bare_lf_line_ends_are_accepted)
 // only at CRLF reads "x-a: 1\ncontent-length: 5" as one header.
 BOOST_AUTO_TEST_CASE(lf_line_end_after_crlf_throws)
 {
-    std::string raw_header = "POST /RPC2 HTTP/1.1\r\nx-a: 1\ncontent-length: 5";
+    std::string raw_header = "POST /RPC2 HTTP/1.1\r\nhost: a\r\nx-a: 1\ncontent-length: 5";
     BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
 }
 
@@ -1879,6 +1884,138 @@ BOOST_AUTO_TEST_CASE(set_option_accepts_token_name)
 {
     Request_header header("/RPC2", "localhost", 8080);
     BOOST_CHECK_NO_THROW(header.set_option("X-az_AZ.09!#$%&'*+^`|~", "1"));
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_AUTO_TEST_SUITE(request_header_field_checks)
+
+// Authorization holds one value. With two of them, a proxy that checks the
+// first one would let through a request that this side runs as the user of
+// the second one.
+BOOST_AUTO_TEST_CASE(two_authorization_headers_throw)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\r\nhost: a\r\n"
+                             "authorization: Basic dXNlcjE6cA==\r\n"
+                             "Authorization: Basic dXNlcjI6cA==";
+    BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+BOOST_AUTO_TEST_CASE(two_identical_authorization_headers_throw)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\r\nhost: a\r\n"
+                             "authorization: Basic dXNlcjE6cA==\r\n"
+                             "authorization: Basic dXNlcjE6cA==";
+    BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+BOOST_AUTO_TEST_CASE(packet_reader_rejects_two_authorization_headers)
+{
+    Packet_reader reader;
+    std::string raw = "POST /RPC2 HTTP/1.1\r\nhost: a\r\n"
+                      "authorization: Basic dXNlcjE6cA==\r\n"
+                      "authorization: Basic dXNlcjI6cA==\r\n"
+                      "content-length: 4\r\n\r\ntest";
+    BOOST_CHECK_THROW(reader.read_request(raw), Http_header_error);
+}
+
+// RFC 9110, 5.5: a NUL or another control byte in a value must be rejected.
+// A C API that gets "a\0b" sees "a", while a proxy may see all of it.
+BOOST_AUTO_TEST_CASE(value_with_control_byte_throws)
+{
+    const char bad_bytes[] = {'\0', '\x01', '\v', '\f', '\x1b', '\x1f', '\x7f'};
+    for (char c : bad_bytes) {
+        std::string req = "POST /RPC2 HTTP/1.1\r\nhost: a\r\nx-a: a";
+        req += c;
+        req += "b";
+        BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, req), Http_header_error);
+
+        std::string resp = "HTTP/1.1 200 OK\r\nx-a: a";
+        resp += c;
+        resp += "b";
+        BOOST_CHECK_THROW(Response_header(HTTP_CHECK_WEAK, resp), Http_header_error);
+
+        Request_header header("/RPC2", "localhost", 8080);
+        BOOST_CHECK_THROW(header.set_option("x-a", std::string("a") + c + "b"),
+                          Http_header_error);
+    }
+}
+
+// The Server and CSP values are sent in every response, so a bad byte must
+// fail when it is set, not later on each reply.
+BOOST_AUTO_TEST_CASE(static_header_setters_reject_control_byte)
+{
+    BOOST_CHECK_THROW(Header::set_server_header("MyServer\x01/1.0"), Http_header_error);
+    BOOST_CHECK_THROW(Header::set_content_security_policy(std::string("default-src\0", 12)),
+                      Http_header_error);
+}
+
+// HTAB and bytes from 0x80 up (obs-text) are allowed in a value.
+BOOST_AUTO_TEST_CASE(value_with_tab_and_high_bytes_accepted)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\r\nhost: a\r\nx-a: a\tb\x80\xff";
+    Request_header header(HTTP_CHECK_WEAK, raw_header);
+    iqxmlrpc::XHeaders xheaders;
+    header.get_xheaders(xheaders);
+    BOOST_CHECK_EQUAL(xheaders["x-a"], "a\tb\x80\xff");
+}
+
+// RFC 7230, 5.4: an HTTP/1.1 request without Host gets 400.
+BOOST_AUTO_TEST_CASE(http11_request_without_host_throws)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\r\ncontent-length: 0";
+    BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+BOOST_AUTO_TEST_CASE(packet_reader_rejects_http11_request_without_host)
+{
+    Packet_reader reader;
+    std::string raw = "POST /RPC2 HTTP/1.1\r\ncontent-length: 4\r\n\r\ntest";
+    BOOST_CHECK_THROW(reader.read_request(raw), Http_header_error);
+}
+
+// Only an exact "HTTP/1.0" may leave out Host. A proxy may read a near
+// spelling, a later minor version (RFC 7230, 2.6) or a line with an extra
+// word as HTTP/1.1. An absolute URI does not replace Host (RFC 7230, 5.4).
+BOOST_AUTO_TEST_CASE(request_without_host_needs_exact_http10)
+{
+    const std::string lines[] = {
+        "POST /RPC2 HTTP/1.2", "POST /RPC2 http/1.1", "POST /RPC2 HTTP/1.01",
+        std::string("POST /RPC2 HTTP/1.1\0", 20), "POST /RPC2 x HTTP/1.1",
+        "POST /RPC2 HTTP/1.0 x", "POST /RPC2", "POST http://a.example/RPC2 HTTP/1.1",
+    };
+    for (const std::string& line : lines)
+        BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, line + "\r\ncontent-length: 0"),
+                          Http_header_error);
+}
+
+// The method is checked first: a GET without Host gets 405, not 400.
+BOOST_AUTO_TEST_CASE(get_without_host_is_method_not_allowed)
+{
+    BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, "GET /RPC2 HTTP/1.1\r\ncontent-length: 0"),
+                      Method_not_allowed);
+}
+
+// A folded line of a response is joined to the value before it, and the
+// joined value is checked like any other.
+BOOST_AUTO_TEST_CASE(control_byte_in_folded_response_line_throws)
+{
+    BOOST_CHECK_THROW(Response_header(HTTP_CHECK_WEAK, "HTTP/1.1 200 OK\r\nx-a: a\r\n \x01" "b"),
+                      Http_header_error);
+}
+
+// HTTP/1.0 has no Host rule, and libiqxmlrpc's own client sends HTTP/1.0.
+BOOST_AUTO_TEST_CASE(http10_request_without_host_accepted)
+{
+    Request_header header(HTTP_CHECK_WEAK, "POST /RPC2 HTTP/1.0\r\ncontent-length: 0");
+    BOOST_CHECK_EQUAL(header.host(), "");
+}
+
+// An empty Host is allowed (RFC 7230, 5.4: the URI has no host part).
+BOOST_AUTO_TEST_CASE(http11_request_with_empty_host_accepted)
+{
+    Request_header header(HTTP_CHECK_WEAK, "POST /RPC2 HTTP/1.1\r\nhost:\r\ncontent-length: 0");
+    BOOST_CHECK_EQUAL(header.host(), "");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

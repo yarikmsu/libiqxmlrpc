@@ -119,6 +119,21 @@ Look into ChangeLog file for full list of changes.
     * The server's 405 reply (a method other than POST) now has the
       header "allow: POST" that RFC 7231 requires. Before, it sent the
       broken line "allowed:: POST".
+    * A request with a second Authorization header is now rejected (HTTP
+      400), even with the same value. Before, the last one was used, so a
+      proxy that checked the first one could pass a request that ran as
+      another user.
+    * A header value with a control character other than a tab (NUL, \v,
+      \f, DEL, ...) is now rejected (HTTP 400 on the server, an
+      Http_header_error on the client), as RFC 9110 asks for NUL. Before,
+      only CR and LF were rejected, and the other bytes reached the
+      application through get_xheaders(). Bytes from 0x80 up are still
+      accepted.
+    * An HTTP/1.1 request without a Host header now gets 400, as RFC 7230
+      requires. Only a request line of exactly "POST <uri> HTTP/1.0" may
+      still leave out Host; a near spelling ("http/1.1", "HTTP/1.2") is
+      treated as HTTP/1.1, as a proxy may read it that way. The
+      libiqxmlrpc client sends HTTP/1.0 and always sends Host.
 
   Compatibility notes:
     * Header::set_option() and set_xheaders(), and so the X-headers that
@@ -127,6 +142,13 @@ Look into ChangeLog file for full list of changes.
       character, such as "x-foo "). Before, such a name was sent, and the
       server read it in a lax way; now the server rejects it, so the
       client fails before it sends.
+    * In the same way, Header::set_option(), set_xheaders(),
+      Header::set_server_header(), set_content_security_policy() and the
+      vhost given to a client now throw Http_header_error for a value with
+      a control character other than a tab. Before, only CR and LF were
+      refused.
+    * A client that sends a request without Host, other than one with
+      the exact request line "POST <uri> HTTP/1.0", now gets 400.
     * On macOS, BSD and Windows, sockets that iqnet::Acceptor accepts are
       now non-blocking from the start, because they inherit the mode of
       the listening socket. The built-in HTTP and HTTPS servers are not

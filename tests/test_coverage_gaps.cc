@@ -64,6 +64,7 @@ BOOST_AUTO_TEST_CASE(missing_mandatory_header_option)
   // Request without Content-Length when accessing it via get_option
   std::string raw_request =
     "POST /RPC2 HTTP/1.1\r\n"
+    "Host: localhost\r\n"
     "Content-Type: text/xml\r\n"
     "\r\n";
 

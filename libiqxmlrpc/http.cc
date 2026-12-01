@@ -109,21 +109,31 @@ constexpr std::array<bool, 256> make_tchar_table()
 
 constexpr std::array<bool, 256> tchar_table = make_tchar_table();
 
+// SECURITY: A value must not hold a control byte other than HTAB. CR and LF
+// would inject a header line. RFC 9110, 5.5 asks to reject NUL as well: a C
+// API cuts "a\0b" at the NUL, while a proxy may keep all of it. The other
+// control bytes (\v, \f, DEL, ...) are rejected too, as proxies treat them
+// differently. Bytes from 0x80 up (obs-text) are allowed.
+inline bool has_control_byte(const std::string& value) {
+  return std::any_of(value.begin(), value.end(), [](unsigned char c) {
+    return (c < 0x20 && c != '\t') || c == 0x7f;
+  });
+}
+
 // SECURITY: Validate a header before it is stored, parsed or to be sent.
 // The name must be a token (RFC 7230, 3.2.6). A proxy may strip other bytes
 // ("Content-Length\v") and read a header that this side stores under
 // another name. The check is also on the sending side, so that a bad name
 // (such as "x-foo ") fails before it is sent, not with a 400 from the
-// server. A value must not hold CR or LF (prevents HTTP header injection).
+// server.
 inline void validate_header(const std::string& name, const std::string& value) {
   if (name.empty())
     throw Http_header_error("empty header name");
   if (!std::all_of(name.begin(), name.end(),
                    [](unsigned char c) { return tchar_table[c]; }))
     throw Http_header_error("invalid character in header name");
-  if (value.find_first_of("\r\n") != std::string::npos) {
-    throw Http_header_error("Header value contains invalid CRLF characters");
-  }
+  if (has_control_byte(value))
+    throw Http_header_error("control character in header value");
 }
 
 } // anonymous namespace
@@ -151,9 +161,8 @@ static std::atomic<bool> s_hide_server_version{false};
 void Header::set_server_header(const std::string& header)
 {
   // SECURITY: Validate early for fail-fast behavior
-  if (header.find_first_of("\r\n") != std::string::npos) {
-    throw Http_header_error("Server header contains invalid CRLF characters");
-  }
+  if (has_control_byte(header))
+    throw Http_header_error("control character in Server header");
   std::lock_guard<std::mutex> lock(s_config_mutex);
   s_custom_server_header = header;
 }
@@ -177,9 +186,8 @@ void Header::enable_hsts(bool enable, int max_age)
 void Header::set_content_security_policy(const std::string& policy)
 {
   // SECURITY: Validate early for fail-fast behavior
-  if (policy.find_first_of("\r\n") != std::string::npos) {
-    throw Http_header_error("CSP policy contains invalid CRLF characters");
-  }
+  if (has_control_byte(policy))
+    throw Http_header_error("control character in CSP policy");
   std::lock_guard<std::mutex> lock(s_config_mutex);
   s_csp_policy = policy;
 }
@@ -367,10 +375,13 @@ void Header::parse(const std::string& s, bool join_folded_lines)
       auto prev = options_.find(opt_name);
       if (prev != options_.end() && prev->second != opt_value)
         throw Http_header_error("conflicting Content-Length values");
-    } else if (opt_name == names::host && option_exists(opt_name)) {
+    } else if ((opt_name == names::host || opt_name == names::authorization) &&
+               option_exists(opt_name)) {
       // RFC 7230, 5.4: more than one Host gets 400, even with the same
-      // value. A proxy that routes by Host may use another one.
-      throw Http_header_error("more than one Host header");
+      // value. A proxy that routes by Host may use another one. In the
+      // same way, a proxy that checks the first Authorization would let
+      // through a request that runs as the user of the second one.
+      throw Http_header_error("more than one " + opt_name + " header");
     }
 
     set_option_checked(opt_name, opt_value);
@@ -507,6 +518,7 @@ Request_header::Request_header(Verification_level lev, const std::string& to_par
   uri_()
 {
   parse(to_parse);
+  const bool has_host = option_exists(names::host);
   set_option_default(names::host, "");
   set_option_default(names::user_agent, "unknown");
 
@@ -522,6 +534,14 @@ Request_header::Request_header(Verification_level lev, const std::string& to_par
 
   if (method_line.size() > 1)
     uri_ = std::string(method_line[1]);  // Only allocate when storing
+
+  // RFC 7230, 5.4: an HTTP/1.1 request without Host gets 400. Only an
+  // exact "POST <uri> HTTP/1.0" line may leave it out: a proxy may read a
+  // near spelling ("http/1.1", "HTTP/1.2", an extra word) as HTTP/1.1.
+  // libiqxmlrpc's own client sends HTTP/1.0, and always sends Host.
+  const bool http10 = method_line.size() == 3 && method_line[2] == "HTTP/1.0";
+  if (!has_host && !http10)
+    throw Http_header_error("missing Host header");
 }
 
 Request_header::Request_header(
