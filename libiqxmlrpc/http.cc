@@ -654,10 +654,10 @@ Response_header::Response_header(Verification_level lev, const std::string& to_p
   }
 
   // RFC 7230, 3.1.2: the status code is exactly 3 digits.
-  const std::string_view code = resp_line[1];
-  if (code.size() != 3 || !all_digits(code))
+  const std::string_view status = resp_line[1];
+  if (status.size() != 3 || !all_digits(status))
     throw Malformed_packet("Bad response status code");
-  code_ = (code[0] - '0') * 100 + (code[1] - '0') * 10 + (code[2] - '0');
+  code_ = (status[0] - '0') * 100 + (status[1] - '0') * 10 + (status[2] - '0');
 
   // The reason phrase is the rest of the line and may hold spaces
   // ("Not Found"): from its first word to the end of its last one.
