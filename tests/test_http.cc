@@ -1638,8 +1638,9 @@ BOOST_AUTO_TEST_CASE(bare_cr_between_headers_throws)
 
 BOOST_AUTO_TEST_CASE(bare_cr_after_request_line_throws)
 {
-    // A second Host line would add its own reason to throw, so the test
-    // checks the reason instead.
+    // If the CR stayed in the request line, the Host line would be part of
+    // it, and the request would throw for the missing Host instead. So the
+    // test checks the reason.
     std::string raw_header = "POST /RPC2 HTTP/1.1\rhost: localhost\r\ncontent-length: 5";
     BOOST_CHECK_EXCEPTION(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error,
         [](const Http_header_error& e) {
@@ -1983,10 +1984,19 @@ BOOST_AUTO_TEST_CASE(request_without_host_needs_exact_http10)
         "POST /RPC2 HTTP/1.2", "POST /RPC2 http/1.1", "POST /RPC2 HTTP/1.01",
         std::string("POST /RPC2 HTTP/1.1\0", 20), "POST /RPC2 x HTTP/1.1",
         "POST /RPC2 HTTP/1.0 x", "POST /RPC2", "POST http://a.example/RPC2 HTTP/1.1",
+        // Only single spaces separate the parts of the exact line.
+        "POST\t/RPC2 HTTP/1.0", "POST /RPC2\vHTTP/1.0", "POST /RPC2\fHTTP/1.0",
+        "POST  /RPC2 HTTP/1.0", "POST /RPC2  HTTP/1.0", " POST /RPC2 HTTP/1.0",
+        "POST /RPC2 HTTP/1.0 ", "POST /RPC2 HTTP/1.0\t",
     };
-    for (const std::string& line : lines)
-        BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, line + "\r\ncontent-length: 0"),
-                          Http_header_error);
+    for (const std::string& line : lines) {
+        BOOST_TEST_CONTEXT("request line: " << line) {
+            BOOST_CHECK_EXCEPTION(Request_header(HTTP_CHECK_WEAK, line + "\r\ncontent-length: 0"),
+                Http_header_error, [](const Http_header_error& e) {
+                    return std::string(e.what()).find("missing Host") != std::string::npos;
+                });
+        }
+    }
 }
 
 // The method is checked first: a GET without Host gets 405, not 400.

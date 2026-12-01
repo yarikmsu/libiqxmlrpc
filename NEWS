@@ -130,8 +130,9 @@ Look into ChangeLog file for full list of changes.
       application through get_xheaders(). Bytes from 0x80 up are still
       accepted.
     * An HTTP/1.1 request without a Host header now gets 400, as RFC 7230
-      requires. Only a request line of exactly "POST <uri> HTTP/1.0" may
-      still leave out Host; a near spelling ("http/1.1", "HTTP/1.2") is
+      requires. Only a request line of exactly "POST <uri> HTTP/1.0", with
+      single spaces, may still leave out Host; a near spelling
+      ("http/1.1", "HTTP/1.2", a tab or two spaces between the parts) is
       treated as HTTP/1.1, as a proxy may read it that way. The
       libiqxmlrpc client sends HTTP/1.0 and always sends Host.
 
@@ -143,10 +144,11 @@ Look into ChangeLog file for full list of changes.
       server read it in a lax way; now the server rejects it, so the
       client fails before it sends.
     * In the same way, Header::set_option(), set_xheaders(),
-      Header::set_server_header(), set_content_security_policy() and the
-      vhost given to a client now throw Http_header_error for a value with
-      a control character other than a tab. Before, only CR and LF were
-      refused.
+      Header::set_server_header() and set_content_security_policy() now
+      throw Http_header_error for a value with a control character other
+      than a tab. Before, only CR and LF were refused. A client checks its
+      vhost and X-headers when execute() builds the request, so the error
+      comes from execute(), and nothing is sent.
     * A client that sends a request without Host, other than one with
       the exact request line "POST <uri> HTTP/1.0", now gets 400.
     * On macOS, BSD and Windows, sockets that iqnet::Acceptor accepts are

@@ -538,9 +538,10 @@ Request_header::Request_header(Verification_level lev, const std::string& to_par
   // RFC 7230, 5.4: an HTTP/1.1 request without Host gets 400. Only an
   // exact "POST <uri> HTTP/1.0" line may leave it out: a proxy may read a
   // near spelling ("http/1.1", "HTTP/1.2", an extra word) as HTTP/1.1.
-  // libiqxmlrpc's own client sends HTTP/1.0, and always sends Host.
-  const bool http10 = method_line.size() == 3 && method_line[2] == "HTTP/1.0";
-  if (!has_host && !http10)
+  // The whole line is compared, not the tokens, so that a tab or a double
+  // space between the parts is not exact either. libiqxmlrpc's own client
+  // sends HTTP/1.0, and always sends Host.
+  if (!has_host && get_head_line() != "POST " + uri_ + " HTTP/1.0")
     throw Http_header_error("missing Host header");
 }
 
