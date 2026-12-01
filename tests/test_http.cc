@@ -625,19 +625,22 @@ BOOST_AUTO_TEST_CASE(request_header_minimal)
     BOOST_CHECK_EQUAL(hdr.uri(), "/");
 }
 
+// The reason phrase is the rest of the status line (RFC 7230, 3.1.2).
 BOOST_AUTO_TEST_CASE(response_parse_with_extra_words_in_phrase)
 {
     std::string raw_header = "HTTP/1.1 200 OK Fine\r\ncontent-length: 0";
     Response_header hdr(HTTP_CHECK_WEAK, raw_header);
     BOOST_CHECK_EQUAL(hdr.code(), 200);
-    BOOST_CHECK_EQUAL(hdr.phrase(), "OK");
+    BOOST_CHECK_EQUAL(hdr.phrase(), "OK Fine");
 }
 
 BOOST_AUTO_TEST_CASE(response_parse_bad_code)
 {
     std::string raw_header = "HTTP/1.1 abc Not A Number\r\ncontent-length: 0";
-    Response_header hdr(HTTP_CHECK_WEAK, raw_header);
-    BOOST_CHECK_EQUAL(hdr.code(), 0);  // Falls back to 0
+    BOOST_CHECK_EXCEPTION(Response_header(HTTP_CHECK_WEAK, raw_header), Malformed_packet,
+        [](const Malformed_packet& e) {
+            return std::string(e.what()).find("status code") != std::string::npos;
+        });
 }
 
 BOOST_AUTO_TEST_CASE(response_parse_missing_phrase_accepted)
@@ -924,6 +927,60 @@ BOOST_AUTO_TEST_CASE(response_parse_short_status_line_throws)
 {
     std::string raw_header = "HTTP/1.1\r\ncontent-length: 0";
     BOOST_CHECK_THROW(Response_header(HTTP_CHECK_WEAK, raw_header), Malformed_packet);
+}
+
+// The client throws Error_response(phrase, code) for a reply other than
+// 200, so a phrase cut to its first word gave "Not" for "404 Not Found".
+BOOST_AUTO_TEST_CASE(response_parse_keeps_whole_phrase)
+{
+    Response_header not_found(HTTP_CHECK_WEAK, "HTTP/1.1 404 Not Found\r\ncontent-length: 0");
+    BOOST_CHECK_EQUAL(not_found.code(), 404);
+    BOOST_CHECK_EQUAL(not_found.phrase(), "Not Found");
+
+    Response_header unavailable(HTTP_CHECK_WEAK, "HTTP/1.0 503 Service Unavailable");
+    BOOST_CHECK_EQUAL(unavailable.code(), 503);
+    BOOST_CHECK_EQUAL(unavailable.phrase(), "Service Unavailable");
+}
+
+// Spaces inside the phrase are kept; spaces at its ends are not.
+BOOST_AUTO_TEST_CASE(response_parse_phrase_inner_spaces_kept)
+{
+    Response_header hdr(HTTP_CHECK_WEAK, "HTTP/1.1 500  Internal  Error \r\ncontent-length: 0");
+    BOOST_CHECK_EQUAL(hdr.phrase(), "Internal  Error");
+}
+
+// RFC 7230, 3.1.2: the status code is exactly 3 digits. Before, a code that
+// did not convert became 0 with no error.
+BOOST_AUTO_TEST_CASE(response_parse_code_not_three_digits_throws)
+{
+    const char* const bad_lines[] = {
+        "HTTP/1.1 20 OK", "HTTP/1.1 2000 OK", "HTTP/1.1 +20 OK", "HTTP/1.1 -20 OK",
+        "HTTP/1.1 2a0 OK", "HTTP/1.1 abc", "HTTP/1.1 0x1 OK", "HTTP/1.1 0200 OK",
+        "HTTP/1.1 \xB2\xB2\xB2 OK",  // digits in some 8-bit code pages
+    };
+    for (const char* line : bad_lines)
+        BOOST_CHECK_EXCEPTION(
+            Response_header(HTTP_CHECK_WEAK, std::string(line) + "\r\ncontent-length: 0"),
+            Malformed_packet,
+            [](const Malformed_packet& e) {
+                return std::string(e.what()).find("status code") != std::string::npos;
+            });
+}
+
+// Any 3 digits are a code; the client treats all but 200 as an error.
+BOOST_AUTO_TEST_CASE(response_parse_any_three_digits_accepted)
+{
+    Response_header hdr(HTTP_CHECK_WEAK, "HTTP/1.1 099 X\r\ncontent-length: 0");
+    BOOST_CHECK_EQUAL(hdr.code(), 99);
+}
+
+BOOST_AUTO_TEST_CASE(response_parse_phrase_edges)
+{
+    Response_header no_phrase(HTTP_CHECK_WEAK, "HTTP/1.1 200 \r\ncontent-length: 0");
+    BOOST_CHECK(no_phrase.phrase().empty());
+
+    Response_header tab(HTTP_CHECK_WEAK, "HTTP/1.1 404 Not\tFound\r\ncontent-length: 0");
+    BOOST_CHECK_EQUAL(tab.phrase(), "Not\tFound");
 }
 
 // Whitespace around the value is trimmed. Whitespace around the name is

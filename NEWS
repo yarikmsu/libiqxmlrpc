@@ -135,8 +135,19 @@ Look into ChangeLog file for full list of changes.
       ("http/1.1", "HTTP/1.2", a tab or two spaces between the parts) is
       treated as HTTP/1.1, as a proxy may read it that way. The
       libiqxmlrpc client sends HTTP/1.0 and always sends Host.
+    * The client keeps the whole reason phrase of a response: an
+      Error_response for "404 Not Found" now says "Not Found", not "Not".
+      A status code that is not 3 digits ("HTTP/1.1 abc OK") is now
+      rejected with Malformed_packet. Before, it became code 0 or a wrong
+      number ("20" gave 20), and the client threw an Error_response with
+      that code.
 
   Compatibility notes:
+    * The client rejects a response status code with leading zeros
+      ("HTTP/1.1 0200 OK") with Malformed_packet; before, it was read as
+      200. Error_response::what() now holds the whole reason phrase
+      ("HTTP: Not Found", before "HTTP: Not"), which matters for code that
+      matches on the message.
     * Header::set_option() and set_xheaders(), and so the X-headers that
       a client sends, now throw Http_header_error for a name that is not
       an HTTP token (empty, or with whitespace, a colon or a control
