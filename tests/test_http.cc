@@ -315,6 +315,13 @@ BOOST_AUTO_TEST_CASE(method_not_allowed_error)
     BOOST_CHECK_EQUAL(err.response_header()->code(), 405);
 }
 
+// RFC 7231, 7.4.1: a 405 response lists the allowed methods in "Allow".
+BOOST_AUTO_TEST_CASE(method_not_allowed_sends_allow_header)
+{
+    Method_not_allowed err;
+    BOOST_CHECK(err.dump().find("\r\nallow: POST\r\n") != std::string::npos);
+}
+
 BOOST_AUTO_TEST_CASE(length_required_error)
 {
     Length_required err;
@@ -483,24 +490,20 @@ BOOST_AUTO_TEST_CASE(packet_reader_lf_line_ending)
     BOOST_CHECK_EQUAL(pkt->content(), "test");
 }
 
+// Headers end with CRLF, but the empty line with LF ("\r\n\n"). Mixed line
+// ends are rejected: see header_line_syntax_tests.
 BOOST_AUTO_TEST_CASE(packet_reader_mixed_crlf_lf_separator)
 {
-    // Test mixed line ending: headers use CRLF, but separator is CRLF+LF (\r\n\n)
     Packet_reader reader;
     std::string raw = "POST /RPC2 HTTP/1.1\r\nhost: localhost\r\ncontent-length: 4\r\n\ntest";
-    auto pkt = reader.read_request(raw);
-    BOOST_REQUIRE(pkt != nullptr);
-    BOOST_CHECK_EQUAL(pkt->content(), "test");
+    BOOST_CHECK_THROW(reader.read_request(raw), Http_header_error);
 }
 
 BOOST_AUTO_TEST_CASE(packet_reader_response_mixed_crlf_lf_separator)
 {
-    // Test response parsing with mixed line ending (\r\n\n)
     Packet_reader reader;
     std::string raw = "HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\ntest";
-    auto pkt = reader.read_response(raw, false);
-    BOOST_REQUIRE(pkt != nullptr);
-    BOOST_CHECK_EQUAL(pkt->content(), "test");
+    BOOST_CHECK_THROW(reader.read_response(raw, false), Http_header_error);
 }
 
 BOOST_AUTO_TEST_CASE(packet_reader_no_separator_incomplete)
@@ -1582,9 +1585,38 @@ BOOST_AUTO_TEST_CASE(space_after_request_line_throws)
     BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
 }
 
-BOOST_AUTO_TEST_CASE(response_line_starting_with_space_throws)
+BOOST_AUTO_TEST_CASE(response_space_after_status_line_throws)
 {
-    std::string raw_header = "HTTP/1.1 200 OK\r\nserver: x\r\n content-length: 50";
+    std::string raw_header = "HTTP/1.1 200 OK\r\n content-length: 50";
+    BOOST_CHECK_THROW(Response_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+// RFC 7230, 3.2.4: a user agent replaces obs-fold in a response with SP,
+// so a folded line in a response continues the value of the line before.
+BOOST_AUTO_TEST_CASE(response_folded_lines_are_joined_with_space)
+{
+    std::string raw_header = "HTTP/1.1 200 OK\r\nx-a: 1\r\n  more\r\n\tand more \r\n"
+                             "x-b:\r\n b\r\nx-c: c\r\n \t\r\ncontent-length: 2";
+    Response_header header(HTTP_CHECK_WEAK, raw_header);
+    iqxmlrpc::XHeaders xheaders;
+    header.get_xheaders(xheaders);
+    BOOST_CHECK_EQUAL(xheaders.find("x-a")->second, "1 more and more");
+    BOOST_CHECK_EQUAL(xheaders.find("x-b")->second, "b");
+    BOOST_CHECK_EQUAL(xheaders.find("x-c")->second, "c");
+    BOOST_CHECK_EQUAL(header.content_length(), 2u);
+}
+
+// The joined value is checked like any other value.
+BOOST_AUTO_TEST_CASE(response_folded_content_length_is_checked)
+{
+    std::string raw_header = "HTTP/1.1 200 OK\r\ncontent-length: 1\r\n 0";
+    BOOST_CHECK_THROW(Response_header(HTTP_CHECK_WEAK, raw_header), Malformed_packet);
+}
+
+// A folded line keeps its line end: it must match the other lines.
+BOOST_AUTO_TEST_CASE(response_folded_line_with_other_line_end_throws)
+{
+    std::string raw_header = "HTTP/1.1 200 OK\r\nx-a: 1\r\n more\ncontent-length: 2";
     BOOST_CHECK_THROW(Response_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
 }
 
@@ -1625,10 +1657,51 @@ BOOST_AUTO_TEST_CASE(response_bare_cr_throws)
 // A bare LF still ends a line (RFC 7230, 3.5 allows it).
 BOOST_AUTO_TEST_CASE(bare_lf_line_ends_are_accepted)
 {
-    std::string raw_header = "POST /RPC2 HTTP/1.1\nhost: localhost\r\ncontent-length: 5\nx-a: 1";
+    std::string raw_header = "POST /RPC2 HTTP/1.1\nhost: localhost\ncontent-length: 5\nx-a: 1";
     Request_header header(HTTP_CHECK_WEAK, raw_header);
     BOOST_CHECK_EQUAL(header.host(), "localhost");
     BOOST_CHECK_EQUAL(header.content_length(), 5u);
+}
+
+// All lines must end the way the first line ends. A proxy that ends lines
+// only at CRLF reads "x-a: 1\ncontent-length: 5" as one header.
+BOOST_AUTO_TEST_CASE(lf_line_end_after_crlf_throws)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\r\nx-a: 1\ncontent-length: 5";
+    BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+BOOST_AUTO_TEST_CASE(crlf_line_end_after_lf_throws)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\nhost: localhost\r\ncontent-length: 5";
+    BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+BOOST_AUTO_TEST_CASE(response_with_mixed_line_ends_throws)
+{
+    std::string raw_header = "HTTP/1.1 200 OK\r\nx-a: 1\ncontent-length: 5";
+    BOOST_CHECK_THROW(Response_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
+}
+
+// An empty line ends the header (RFC 7230, 3). A header given to the
+// constructor directly may end with one, but nothing may follow it: every
+// other reader takes that text as body.
+BOOST_AUTO_TEST_CASE(empty_line_at_end_is_accepted)
+{
+    std::string raw_header = "POST /RPC2 HTTP/1.1\r\nhost: localhost\r\ncontent-length: 5\r\n\r\n";
+    Request_header header(HTTP_CHECK_WEAK, raw_header);
+    BOOST_CHECK_EQUAL(header.content_length(), 5u);
+}
+
+BOOST_AUTO_TEST_CASE(text_after_empty_line_throws)
+{
+    const std::string raws[] = {
+        "POST /RPC2 HTTP/1.1\r\nhost: localhost\r\n\r\ncontent-length: 5",
+        "POST /RPC2 HTTP/1.1\nhost: localhost\n\ncontent-length: 5",
+        "POST /RPC2 HTTP/1.1\r\nhost: localhost\r\n\r\n\r\n",
+    };
+    for (const std::string& raw_header : raws)
+        BOOST_CHECK_THROW(Request_header(HTTP_CHECK_WEAK, raw_header), Http_header_error);
 }
 
 // RFC 7230, 5.4: a request with more than one Host gets 400, also when
@@ -1716,13 +1789,12 @@ BOOST_AUTO_TEST_CASE(name_with_all_token_characters_is_accepted)
     BOOST_CHECK(xheaders.find("x-az_az.09!#$%&'*+^`|~") != xheaders.end());
 }
 
-// The header ends at the first empty line, whether its line ends are LF
-// or CRLF. A later "\r\n\r\n" must not make the server read body bytes
-// as headers, as a proxy that ends the header at "\n\n" would not.
+// The header ends at the first empty line. A later "\r\n\r\n" must not
+// make the server read body bytes as headers.
 BOOST_AUTO_TEST_CASE(packet_reader_header_ends_at_first_lf_lf)
 {
     Packet_reader reader;
-    std::string raw = "POST /RPC2 HTTP/1.1\r\nhost: a\r\ncontent-length: 8\n\nx-b: 1\r\n\r\n";
+    std::string raw = "POST /RPC2 HTTP/1.1\nhost: a\ncontent-length: 8\n\nx-b: 1\r\n\r\n";
     auto pkt = reader.read_request(raw);
     BOOST_REQUIRE(pkt != nullptr);
     BOOST_CHECK_EQUAL(pkt->content(), "x-b: 1\r\n");
@@ -1731,22 +1803,36 @@ BOOST_AUTO_TEST_CASE(packet_reader_header_ends_at_first_lf_lf)
     BOOST_CHECK(xheaders.find("x-b") == xheaders.end());
 }
 
-BOOST_AUTO_TEST_CASE(packet_reader_header_ends_at_first_lf_crlf)
+// With mixed line ends, a proxy that ends lines only at CRLF and one that
+// also ends them at LF find the end of the header in different places.
+// All lines, the empty one too, must end the way the first line ends.
+BOOST_AUTO_TEST_CASE(packet_reader_rejects_mixed_header_ends)
 {
-    Packet_reader reader;
-    std::string raw = "POST /RPC2 HTTP/1.1\r\nhost: a\r\ncontent-length: 8\n\r\nx-b: 1\r\n\r\n";
-    auto pkt = reader.read_request(raw);
-    BOOST_REQUIRE(pkt != nullptr);
-    BOOST_CHECK_EQUAL(pkt->content(), "x-b: 1\r\n");
+    const std::string raws[] = {
+        "POST /RPC2 HTTP/1.1\r\nhost: a\r\ncontent-length: 8\n\nx-b: 1\r\n\r\n",
+        "POST /RPC2 HTTP/1.1\r\nhost: a\r\ncontent-length: 8\n\r\nx-b: 1\r\n\r\n",
+        "POST /RPC2 HTTP/1.1\r\nhost: a\r\ncontent-length: 8\r\n\nx-b: 1\r\n\r\n",
+        "POST /RPC2 HTTP/1.1\nhost: a\ncontent-length: 8\n\r\nx-b: 1\r\n\r\n",
+        "POST /RPC2 HTTP/1.1\nhost: a\ncontent-length: 8\r\n\r\nx-b: 1\r\n\r\n",
+    };
+    for (const std::string& raw : raws) {
+        Packet_reader reader;
+        BOOST_CHECK_THROW(reader.read_request(raw), Http_header_error);
+    }
 }
 
-BOOST_AUTO_TEST_CASE(packet_reader_header_ends_at_first_crlf_lf)
+BOOST_AUTO_TEST_CASE(packet_reader_rejects_mixed_header_ends_in_response)
 {
     Packet_reader reader;
-    std::string raw = "POST /RPC2 HTTP/1.1\r\nhost: a\r\ncontent-length: 8\r\n\nx-b: 1\r\n\r\n";
-    auto pkt = reader.read_request(raw);
-    BOOST_REQUIRE(pkt != nullptr);
-    BOOST_CHECK_EQUAL(pkt->content(), "x-b: 1\r\n");
+    std::string raw = "HTTP/1.1 200 OK\ncontent-length: 4\n\r\ntest";
+    BOOST_CHECK_THROW(reader.read_response(raw, false), Http_header_error);
+}
+
+// Mixed line ends are rejected at once, before the end of the header comes.
+BOOST_AUTO_TEST_CASE(packet_reader_rejects_mixed_line_ends_early)
+{
+    Packet_reader reader;
+    BOOST_CHECK_THROW(reader.read_request("POST /RPC2 HTTP/1.1\r\nhost: a\nx"), Http_header_error);
 }
 
 // The header size limit applies to the header up to its first empty line.
@@ -1754,22 +1840,11 @@ BOOST_AUTO_TEST_CASE(packet_reader_header_limit_uses_first_empty_line)
 {
     Packet_reader reader;
     reader.set_max_header_size(60);
-    std::string raw = "POST /RPC2 HTTP/1.1\r\nhost: a\r\ncontent-length: 100\n\n" +
+    std::string raw = "POST /RPC2 HTTP/1.1\nhost: a\ncontent-length: 100\n\n" +
                       std::string(96, 'x') + "\r\n\r\n";
     auto pkt = reader.read_request(raw);
     BOOST_REQUIRE(pkt != nullptr);
     BOOST_CHECK_EQUAL(pkt->content().size(), 100u);
-}
-
-// "\n\r\n" alone ends the header too. Before, it was not seen as the end,
-// and the reader waited for more data.
-BOOST_AUTO_TEST_CASE(packet_reader_lf_crlf_separator)
-{
-    Packet_reader reader;
-    std::string raw = "HTTP/1.1 200 OK\ncontent-length: 4\n\r\ntest";
-    auto pkt = reader.read_response(raw, false);
-    BOOST_REQUIRE(pkt != nullptr);
-    BOOST_CHECK_EQUAL(pkt->content(), "test");
 }
 
 // The end of the header may arrive in a later read.
@@ -1781,6 +1856,29 @@ BOOST_AUTO_TEST_CASE(packet_reader_separator_split_across_reads)
     auto pkt = reader.read_request("\ntest");
     BOOST_REQUIRE(pkt != nullptr);
     BOOST_CHECK_EQUAL(pkt->content(), "test");
+}
+
+// A name that the parser would reject must not be sent either: the
+// client fails before it sends, not with a 400 from the server.
+BOOST_AUTO_TEST_CASE(set_option_rejects_name_outside_token)
+{
+    const std::string bad_names[] = {
+        "x-foo ", " x-foo", "x foo", "x:foo", "x\tfoo", "x\vfoo", "",
+    };
+    for (const std::string& name : bad_names) {
+        Request_header header("/RPC2", "localhost", 8080);
+        BOOST_CHECK_THROW(header.set_option(name, "1"), Http_header_error);
+
+        iqxmlrpc::XHeaders xheaders;
+        xheaders[name] = "1";
+        BOOST_CHECK_THROW(header.set_xheaders(xheaders), Http_header_error);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(set_option_accepts_token_name)
+{
+    Request_header header("/RPC2", "localhost", 8080);
+    BOOST_CHECK_NO_THROW(header.set_option("X-az_AZ.09!#$%&'*+^`|~", "1"));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

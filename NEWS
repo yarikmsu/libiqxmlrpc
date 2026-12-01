@@ -100,21 +100,33 @@ Look into ChangeLog file for full list of changes.
       in the same way, as RFC 7230 requires: whitespace or any other
       character that is not allowed in a header name
       ("Content-Length : 5", "Content-Length\v: 5", an empty name), a
-      line that starts with a space or a tab (obsolete line folding), a
-      CR that is not followed by LF, and a second Host header, even with
-      the same value. Before, the server read each of them as a header
-      of its own (for Host, the last one was used), while a proxy could
-      drop such a line or read it as part of the line before, and so
-      pass a hidden request. A line that ends with LF alone is still
-      accepted.
+      CR that is not followed by LF, a line end that differs from the
+      one of the first line (CRLF and LF alone mixed in one header), and
+      a second Host header, even with the same value. A line that starts
+      with a space or a tab (obsolete line folding) is rejected in a
+      request; in a response it is added to the value of the header
+      before it, with a space, as RFC 7230 asks of a client. Before, each
+      such line was read as a header of its own (for Host, the last one
+      was used), while a proxy could drop it or read it as part of the
+      line before, and so pass a hidden request. A header whose lines
+      all end with LF alone is still accepted.
     * The header of a request or response now ends at its first empty
       line. Before, "\r\n\r\n" was looked for first, so with a shorter
       empty line ("\n\n") before it, the lines between were read as
-      headers, while a proxy read them as the body. An empty line
-      "\n\r\n" also ends the header now; before, the reader waited for
-      more data.
+      headers, while a proxy read them as the body. A string given to
+      the Request_header or Response_header constructor may end with an
+      empty line, but text after it is now rejected.
+    * The server's 405 reply (a method other than POST) now has the
+      header "allow: POST" that RFC 7231 requires. Before, it sent the
+      broken line "allowed:: POST".
 
   Compatibility notes:
+    * Header::set_option() and set_xheaders(), and so the X-headers that
+      a client sends, now throw Http_header_error for a name that is not
+      an HTTP token (empty, or with whitespace, a colon or a control
+      character, such as "x-foo "). Before, such a name was sent, and the
+      server read it in a lax way; now the server rejects it, so the
+      client fails before it sends.
     * On macOS, BSD and Windows, sockets that iqnet::Acceptor accepts are
       now non-blocking from the start, because they inherit the mode of
       the listening socket. The built-in HTTP and HTTPS servers are not

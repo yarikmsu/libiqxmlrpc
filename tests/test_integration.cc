@@ -873,6 +873,8 @@ BOOST_FIXTURE_TEST_CASE(ambiguous_header_lines_return_400, IntegrationFixture)
         "X-A: 1\r\n Content-Length: 5\r\n",          // folded line
         "X-A: 1\rContent-Length: 5\r\n",             // bare CR
         "Content-Length: 5\r\nHost: localhost\r\n",  // second Host
+        "X-A: 1\nContent-Length: 5\r\n",             // LF among CRLF lines
+        "Content-Length: 5\n",                       // last line ends with LF
     };
 
     for (const char* bad : bad_lines) {

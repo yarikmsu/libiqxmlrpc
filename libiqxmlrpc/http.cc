@@ -109,11 +109,18 @@ constexpr std::array<bool, 256> make_tchar_table()
 
 constexpr std::array<bool, 256> tchar_table = make_tchar_table();
 
-// SECURITY: Validate header name/value against CRLF injection
-// Throws Http_header_error if \r or \n found (prevents HTTP header injection)
-inline void validate_header_crlf(const std::string& name, const std::string& value) {
-  if (name.find_first_of("\r\n") != std::string::npos) {
-    throw Http_header_error("Header name contains invalid CRLF characters");
+// SECURITY: Validate a header before it is stored, parsed or to be sent.
+// The name must be a token (RFC 7230, 3.2.6). A proxy may strip other bytes
+// ("Content-Length\v") and read a header that this side stores under
+// another name. The check is also on the sending side, so that a bad name
+// (such as "x-foo ") fails before it is sent, not with a 400 from the
+// server. A value must not hold CR or LF (prevents HTTP header injection).
+inline void validate_header(const std::string& name, const std::string& value) {
+  if (name.empty())
+    throw Http_header_error("empty header name");
+  for (char c : name) {
+    if (!tchar_table[static_cast<unsigned char>(c)])
+      throw Http_header_error("invalid character in header name");
   }
   if (value.find_first_of("\r\n") != std::string::npos) {
     throw Http_header_error("Header value contains invalid CRLF characters");
@@ -248,9 +255,14 @@ void Header::register_validator(
   validators_.insert(std::make_pair(name, v));
 }
 
+void Header::parse(const std::string& s)
+{
+  parse(s, false);
+}
+
 // Single-pass HTTP header parser
 // Replaces 5-pass approach (split, find, trim×2, lowercase) with one scan
-void Header::parse(const std::string& s)
+void Header::parse(const std::string& s, bool join_folded_lines)
 {
   const char* data = s.data();
   const char* end = data + s.size();
@@ -262,44 +274,74 @@ void Header::parse(const std::string& s)
     return p;
   };
 
-  // Helper: skip \r\n or \n. SECURITY (CWE-444): a CR without LF does not
-  // end a line (RFC 7230, 3.5). A proxy may keep it inside the line, and
-  // the text after it is then a header that only this side sees.
-  auto skip_newline = [end](const char* p) {
-    if (p < end && *p == '\r') {
-      ++p;
-      if (p == end || *p != '\n')
-        throw Http_header_error("CR without LF in header");
-    }
-    if (p < end && *p == '\n') ++p;
-    return p;
+  // Helper: skip the line end at p (CRLF, LF, or none at the end of s).
+  // SECURITY (CWE-444): a CR without LF does not end a line (RFC 7230,
+  // 3.5). A proxy may keep it inside the line, and the text after it is
+  // then a header that only this side sees. For the same reason all lines
+  // must end the way the first one does: a proxy that ends lines only at
+  // CRLF joins a line that ends with a bare LF to the next one.
+  const char* line_end = find_line_end(pos);
+  const bool crlf_mode = line_end < end && *line_end == '\r';
+  auto skip_newline = [end, crlf_mode](const char* p) {
+    if (p == end)
+      return p;
+    const bool crlf = (*p == '\r');
+    if (crlf && (p + 1 == end || p[1] != '\n'))
+      throw Http_header_error("CR without LF in header");
+    if (crlf != crlf_mode)
+      throw Http_header_error("mixed CRLF and LF line ends in header");
+    return p + (crlf ? 2 : 1);
   };
 
-  // Helper: check if character is whitespace (space or tab)
+  // Helper: the text between b and e without whitespace (space or tab)
+  // at its ends.
   auto is_ws = [](char c) { return c == ' ' || c == '\t'; };
+  auto trimmed = [&is_ws](const char* b, const char* e) {
+    while (b < e && is_ws(*b)) ++b;
+    while (e > b && is_ws(*(e - 1))) --e;
+    return std::string(b, e);
+  };
 
   // Parse first line (request/response line)
-  const char* line_end = find_line_end(pos);
   head_line_.assign(pos, line_end);
   pos = skip_newline(line_end);
+
+  // The lowercase name of the last header line. A folded line continues
+  // its value. It is empty before the first header line (set_option()
+  // rejects an empty name, so it is never empty after one).
+  std::string opt_name;
 
   // Parse header options
   while (pos < end) {
     line_end = find_line_end(pos);
 
-    // Skip empty lines. Packet_reader cuts the header before its first
-    // empty line, so only a header given to the constructor directly
-    // can have one.
+    // An empty line ends the header (RFC 7230, 3). Packet_reader cuts the
+    // header before it, so only a header given to the constructor directly
+    // can have one. SECURITY (CWE-444): every other reader takes the text
+    // after it as body, so it must not be read as headers here.
     if (pos == line_end) {
-      pos = skip_newline(line_end);
-      continue;
+      if (skip_newline(line_end) != end)
+        throw Http_header_error("text after the empty line in header");
+      break;
     }
 
     // SECURITY (CWE-444): a line that starts with whitespace continues the
     // line before (obsolete line folding, RFC 7230, 3.2.4). A proxy may
-    // join it to that line, so it must not be read as a header of its own.
-    if (is_ws(*pos))
-      throw Http_header_error("header line starts with whitespace");
+    // join it to that line, so a server rejects it. A user agent must
+    // replace the fold with a space instead, so in a response the line is
+    // added to the value of the header before it.
+    if (is_ws(*pos)) {
+      if (!join_folded_lines || opt_name.empty())
+        throw Http_header_error("header line starts with whitespace");
+      std::string value = options_[opt_name];
+      const std::string more = trimmed(pos, line_end);
+      if (!value.empty() && !more.empty())
+        value += ' ';
+      value += more;
+      set_option_checked(opt_name, value);
+      pos = skip_newline(line_end);
+      continue;
+    }
 
     // Find colon separator
     const char* colon = pos;
@@ -308,34 +350,15 @@ void Header::parse(const std::string& s)
     if (colon == line_end)
       throw Malformed_packet("option line does not contain a colon symbol");
 
-    if (colon == pos)
-      throw Http_header_error("empty header name");
-
-    // Build lowercase name. SECURITY (CWE-444): a name is a token (RFC 7230,
-    // 3.2.6), with no whitespace before the colon (3.2.4). A proxy may
-    // strip other bytes ("Content-Length\v:") and read a header that this
-    // side would store under another name.
-    std::string opt_name;
-    opt_name.reserve(colon - pos);
-    for (const char* p = pos; p < colon; ++p) {
-      char c = *p;
-      if (!tchar_table[static_cast<unsigned char>(c)])
-        throw Http_header_error("invalid character in header name");
+    // Lowercase name. set_option() checks that it is a token, so whitespace
+    // before the colon (RFC 7230, 3.2.4) is rejected too.
+    opt_name.assign(pos, colon);
+    for (char& c : opt_name) {
       // Fast ASCII lowercase: 'A'-'Z' have bit 5 clear, 'a'-'z' have it set
       if (c >= 'A' && c <= 'Z') c |= 0x20;
-      opt_name.push_back(c);
     }
 
-    // Extract option value: trim whitespace
-    const char* value_start = colon + 1;
-    const char* value_end = line_end;
-
-    // Skip leading whitespace
-    while (value_start < value_end && is_ws(*value_start)) ++value_start;
-    // Skip trailing whitespace
-    while (value_end > value_start && is_ws(*(value_end - 1))) --value_end;
-
-    std::string opt_value(value_start, value_end);
+    std::string opt_value = trimmed(colon + 1, line_end);
 
     // SECURITY (CWE-444): with two different Content-Length values the
     // message length is ambiguous (RFC 7230, 3.3.2 and 3.3.3). A proxy in
@@ -404,7 +427,7 @@ void Header::set_option_checked(const std::string& name, const std::string& valu
 
 void Header::set_option(const std::string& name, const std::string& value)
 {
-  validate_header_crlf(name, value);
+  validate_header(name, value);
   options_[name] = value;
 }
 
@@ -420,7 +443,7 @@ bool Header::option_exists(const std::string& name) const
 
 void Header::set_option_default(const std::string& name, const std::string& value)
 {
-  validate_header_crlf(name, value);
+  validate_header(name, value);
   // insert() is a no-op if key exists, avoiding double lookup
   options_.insert({name, value});
 }
@@ -597,7 +620,7 @@ Response_header::Response_header(Verification_level lev, const std::string& to_p
   code_(0),
   phrase_()
 {
-  parse(to_parse);
+  parse(to_parse, true);
   set_option_default(names::server, "unknown");
 
   // parse response - using string_view for zero-allocation tokenization
@@ -806,22 +829,32 @@ bool Packet_reader::read_header( const std::string& s )
   header_cache += s;
 
   // The header ends at the first empty line (RFC 7230, 3). A line may end
-  // with CRLF or with LF alone (3.5), so the separator is one of "\r\n\r\n",
-  // "\r\n\n", "\n\r\n" and "\n\n". SECURITY (CWE-444): take the earliest
-  // one, not the first kind found. A later "\r\n\r\n" would make body bytes
-  // headers on this side, while a proxy ends the header at "\n\n".
+  // with CRLF or with LF alone (3.5). SECURITY (CWE-444): all lines, the
+  // empty one too, must end the way the first line ends. With mixed line
+  // ends a proxy that ends lines only at CRLF and one that also ends them
+  // at LF find the end of the header in different places, and body bytes
+  // become headers on one side. Header::parse() checks the lines again;
+  // the check here also covers the empty line, which is cut off.
   size_t sep_pos = std::string::npos;
   size_t content_start = 0;
 
-  for (size_t lf = header_cache.find('\n'); lf != std::string::npos;
-       lf = header_cache.find('\n', lf + 1))
+  auto ends_with_cr = [this](size_t lf) {
+    return lf > 0 && header_cache[lf - 1] == '\r';
+  };
+  size_t lf = header_cache.find('\n');
+  const bool crlf = lf != std::string::npos && ends_with_cr(lf);
+
+  // The empty line is an LF right after the line end before it.
+  const size_t empty_line_len = crlf ? 2 : 1;
+  for (size_t prev = std::string::npos; lf != std::string::npos;
+       prev = lf, lf = header_cache.find('\n', lf + 1))
   {
-    size_t next = lf + 1;
-    if (next < header_cache.size() && header_cache[next] == '\r')
-      ++next;
-    if (next < header_cache.size() && header_cache[next] == '\n') {
-      sep_pos = (lf > 0 && header_cache[lf - 1] == '\r') ? lf - 1 : lf;
-      content_start = next + 1;
+    if (ends_with_cr(lf) != crlf)
+      throw Http_header_error("mixed CRLF and LF line ends in header");
+
+    if (prev != std::string::npos && lf - prev == empty_line_len) {
+      sep_pos = crlf ? prev - 1 : prev;
+      content_start = lf + 1;
       break;
     }
   }

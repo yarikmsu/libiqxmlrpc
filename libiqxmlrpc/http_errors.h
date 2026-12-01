@@ -39,7 +39,7 @@ public:
   Method_not_allowed():
     Error_response( "Method not allowed", 405 )
   {
-    header_->set_option( "allowed:", "POST" );
+    header_->set_option( "allow", "POST" );
   }
 };
 

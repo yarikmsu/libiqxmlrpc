@@ -379,39 +379,31 @@ BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE(security_request_smuggling)
 
-// Test: Mixed line endings (potential smuggling vector)
-// NOTE: This test documents the parser's behavior with non-standard line endings.
-// The parser accepts multiple line ending styles for interoperability, which is
-// documented behavior. When deploying behind a reverse proxy, ensure the proxy
-// normalizes line endings to prevent request smuggling attacks.
+// Test: Mixed line endings (smuggling vector)
+// A header must end all its lines the way its first line ends (CRLF or LF
+// alone). A proxy that ends lines only at CRLF and one that also ends them
+// at LF would find the end of the header in different places.
 BOOST_AUTO_TEST_CASE(mixed_line_endings)
 {
-  // Request with \r\n\n (mixed) separator
+  // CRLF lines, then an empty line with LF alone ("\r\n\n")
   std::string raw_request =
     "POST /RPC2 HTTP/1.1\r\n"
     "Content-Type: text/xml\r\n"
     "Content-Length: 4\r\n"
-    "\r\n\n"  // Mixed: CRLF + extra LF (goes into body)
+    "\n"
     "body";
 
-  // The parser accepts this - the extra \n becomes part of body
-  bool parsed = false;
-  try {
-    http::Request_header header(http::HTTP_CHECK_WEAK, raw_request);
-    parsed = true;
-    // Verify header parsed correctly
-    BOOST_CHECK_EQUAL(header.content_length(), 4u);
-  } catch (const http::Malformed_packet&) {
-    // Also acceptable if rejected for strict compliance
-    parsed = false;
-  } catch (const std::exception& e) {
-    BOOST_TEST_MESSAGE("Unexpected exception: " << e.what());
-    parsed = false;
-  }
-  // Document the actual behavior - parser accepts this input
-  BOOST_TEST_MESSAGE("Mixed line endings: " << (parsed ? "parsed" : "rejected"));
-  // The test passes regardless of behavior - we're documenting, not enforcing
-  BOOST_CHECK(true);  // Behavior is documented and consistent
+  http::Packet_reader reader;
+  BOOST_CHECK_THROW(reader.read_request(raw_request), http::Http_header_error);
+
+  // Given to the constructor directly, the text after the empty line is
+  // rejected too: every other reader takes it as body.
+  BOOST_CHECK_THROW(http::Request_header(http::HTTP_CHECK_WEAK,
+                                         "POST /RPC2 HTTP/1.1\r\n"
+                                         "Content-Length: 4\r\n"
+                                         "\r\n"
+                                         "body"),
+                    http::Http_header_error);
 }
 
 // Test: Unix-style line endings only

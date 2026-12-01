@@ -117,6 +117,11 @@ protected:
     Verification_level);
 
   void parse(const std::string&);
+  //! Parse a header. With \p join_folded_lines, a line that starts with
+  //! whitespace (obsolete line folding) is added to the value of the
+  //! header before it, as RFC 7230, 3.2.4 asks of a user agent. Without
+  //! it, such a line throws Http_header_error, as a server must do.
+  void parse(const std::string&, bool join_folded_lines);
 
 private:
   template <class T>
