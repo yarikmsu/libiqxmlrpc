@@ -1879,6 +1879,7 @@ BOOST_AUTO_TEST_CASE(https_proxy_auth_required)
   bool got_error = false;
   bool got_http_error = false;
   int error_code = 0;
+  std::string error_text;
 
   try {
     Inet_addr target("example.com", 443);
@@ -1899,6 +1900,7 @@ BOOST_AUTO_TEST_CASE(https_proxy_auth_required)
     got_error = true;
     got_http_error = true;
     error_code = e.response_header()->code();  // HTTP code from response header
+    error_text = e.what();
   } catch (const std::exception&) {
     got_error = true;  // Any exception means error path was exercised
   }
@@ -1906,6 +1908,8 @@ BOOST_AUTO_TEST_CASE(https_proxy_auth_required)
   BOOST_CHECK(got_error);
   if (got_http_error) {
     BOOST_CHECK_EQUAL(error_code, 407);
+    // The whole reason phrase, not only its first word ("Proxy").
+    BOOST_CHECK_EQUAL(error_text, "HTTP: Proxy Authentication Required");
   }
 }
 

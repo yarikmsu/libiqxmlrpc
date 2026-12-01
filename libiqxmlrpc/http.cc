@@ -34,10 +34,12 @@ inline void to_lower_inplace(std::string& s) {
     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 }
 
-// Helper: check if all characters are digits
-inline bool all_digits(const std::string& s) {
+// Helper: check if all characters are ASCII digits. std::isdigit is not
+// used: some C libraries take it from the locale's code page and accept
+// bytes such as 0xB2 (superscript two).
+inline bool all_digits(std::string_view s) {
   return !s.empty() && std::all_of(s.begin(), s.end(),
-    [](unsigned char c) { return std::isdigit(c); });
+    [](char c) { return c >= '0' && c <= '9'; });
 }
 
 // Helper: check if string starts with prefix
@@ -651,14 +653,18 @@ Response_header::Response_header(Verification_level lev, const std::string& to_p
     throw Malformed_packet("Bad response");
   }
 
-  try {
-    code_ = num_conv::from_string<int>(std::string(resp_line[1]));
-  } catch (const num_conv::conversion_error&) {
-    code_ = 0;
-  }
+  // RFC 7230, 3.1.2: the status code is exactly 3 digits.
+  const std::string_view status = resp_line[1];
+  if (status.size() != 3 || !all_digits(status))
+    throw Malformed_packet("Bad response status code");
+  code_ = (status[0] - '0') * 100 + (status[1] - '0') * 10 + (status[2] - '0');
 
-  if (resp_line.size() > 2)
-    phrase_ = std::string(resp_line[2]);
+  // The reason phrase is the rest of the line and may hold spaces
+  // ("Not Found"): from its first word to the end of its last one.
+  if (resp_line.size() > 2) {
+    const std::string_view last = resp_line.back();
+    phrase_.assign(resp_line[2].data(), last.data() + last.size());
+  }
 }
 
 Response_header::Response_header( int c, const std::string& p ):
