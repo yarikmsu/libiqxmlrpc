@@ -37,6 +37,18 @@ public:
   virtual ~Client_base();
 
   //! Perform Remote Procedure Call
+  /*! \throws Client_request_error if the request cannot be built: a URI
+      with a space or a control byte, a vhost or X-header that is not a
+      valid header, a Transfer-Encoding X-header, or (through an HTTPS
+      proxy) a target host with a space or a control byte. The connection
+      may be opened, but no request is sent.
+      \throws http::Error_response if the server replies with a status
+      other than 200. A bad response throws one of its subclasses too:
+      http::Http_header_error (code 400) or http::Length_required (code
+      411) then describe the response, not a status sent by the server.
+      \throws http::Malformed_packet, http::Response_too_large,
+      Client_timeout or iqnet::network_error for a bad or missing response.
+  */
   Response execute( const std::string&, const Param_list&, const XHeaders& xheaders = XHeaders() );
 
   //! Perform Remote Procedure Call with only one parameter transfered

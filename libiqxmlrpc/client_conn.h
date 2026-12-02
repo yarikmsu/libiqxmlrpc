@@ -76,6 +76,18 @@ public:
     Exception( "Connection timeout." ) {}
 };
 
+//! The client cannot build the request: the URI has a space or a control
+//! byte, the vhost or an X-header is not a valid header, an X-header is
+//! one the client cannot send (Transfer-Encoding), or the target host of
+//! an HTTPS proxy tunnel has a space or a control byte. No request is
+//! sent. It is not an http::Error_response, so it is not taken for an
+//! error reply of the server.
+class LIBIQXMLRPC_API Client_request_error: public iqxmlrpc::Exception {
+public:
+  explicit Client_request_error( const std::string& reason ):
+    Exception( "Invalid request: " + reason ) {}
+};
+
 } // namespace iqxmlrpc
 
 #endif

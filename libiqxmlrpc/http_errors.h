@@ -20,7 +20,17 @@ public:
 class LIBIQXMLRPC_API Http_header_error: public Error_response {
 public:
   explicit Http_header_error(const std::string& reason):
-    Error_response( "Bad request: " + reason, 400 ) {}
+    Error_response( phrase_prefix() + reason, 400 ) {}
+
+  //! The reason given to the constructor, without "Bad request: ".
+  std::string reason() const
+  {
+    const Response_header* h = response_header();
+    return h ? h->phrase().substr(phrase_prefix().size()) : std::string();
+  }
+
+private:
+  static std::string phrase_prefix() { return "Bad request: "; }
 };
 
 //! HTTP/1.1 401 Unauthorized

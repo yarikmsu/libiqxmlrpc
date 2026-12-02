@@ -91,6 +91,11 @@ public:
   void set_option(const std::string& name, const std::string& value);
 
   void get_xheaders(iqxmlrpc::XHeaders& xheaders) const;
+  //! Set each header as with set_option().
+  /*! \throws Http_header_error for a name or value that set_option()
+      rejects, and for Transfer-Encoding: the body is framed by
+      Content-Length only.
+  */
   void set_xheaders(const iqxmlrpc::XHeaders& xheaders);
 
   //! Return text representation of header including final CRLF.
@@ -158,6 +163,10 @@ public:
   HeaderType header_type() const override { return HeaderType::REQUEST; }
 
   Request_header( Verification_level, const std::string& to_parse );
+  //! A header to send. An empty uri is sent as "/".
+  /*! \throws Http_header_error for a uri with a space, a control byte or
+      DEL, and for a vhost with a control byte other than a tab.
+  */
   Request_header( const std::string& uri, const std::string& vhost, int port );
 
   const std::string& uri() const { return uri_; }

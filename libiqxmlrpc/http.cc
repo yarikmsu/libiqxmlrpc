@@ -601,8 +601,16 @@ Request_header::Request_header(
   const std::string& vhost,
   int port
 ):
-  uri_(req_uri)
+  // An empty path is sent as "/" (RFC 7230, 5.3.1).
+  uri_(req_uri.empty() ? "/" : req_uri)
 {
+  // SECURITY: the URI goes into the request line as it is. A space, CR, LF
+  // or another control byte would end the line or the request there, and
+  // the rest would be read as headers or as a second request.
+  if (std::any_of(uri_.begin(), uri_.end(),
+                  [](unsigned char c) { return c <= 0x20 || c == 0x7f; }))
+    throw Http_header_error("invalid character in URI");
+
   std::string host_opt = vhost + ":" + std::to_string(port);
   set_option(names::host, host_opt);
   set_option(names::user_agent, PACKAGE " " VERSION);
@@ -636,6 +644,10 @@ void Header::get_xheaders(iqxmlrpc::XHeaders& xheaders) const
 void Header::set_xheaders(const iqxmlrpc::XHeaders& xheaders)
 {
   for (const auto& header : xheaders) {
+    // SECURITY (CWE-444): Content-Length framing only, see
+    // reject_transfer_encoding(). XHeaders keeps names in lowercase.
+    if (header.first == names::transfer_encoding)
+      validator::reject_transfer_encoding(header.second);
     set_option(header.first, header.second);
   }
 }

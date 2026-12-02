@@ -1868,6 +1868,56 @@ BOOST_AUTO_TEST_CASE(https_proxy_error_response)
   }
 }
 
+// The target host goes into the CONNECT line as it is. A host with a space
+// or a control byte (it is resolved by the proxy, not here) would add a
+// word to that line, so the client throws Client_request_error and sends
+// nothing to the proxy.
+BOOST_AUTO_TEST_CASE(https_proxy_bad_connect_host_throws_client_request_error)
+{
+  Socket proxy_sock;
+  proxy_sock.bind(Inet_addr("127.0.0.1", 0));
+  const int port = proxy_sock.get_addr().get_port();
+  proxy_sock.listen(1);
+
+  std::string received;
+  std::thread proxy_thread([&proxy_sock, &received]() {
+    try {
+      Socket client = proxy_sock.accept();
+      char buf[1024];
+      for (size_t n; (n = client.recv(buf, sizeof(buf))) > 0; )
+        received.append(buf, n);
+      client.close();
+    } catch (...) { (void)0; }
+  });
+
+  {
+    Socket sock;
+    sock.connect(Inet_addr("127.0.0.1", port));
+
+    Client_options opts(Inet_addr("internal.example:22 x", 443), "/RPC2", "api.example");
+    opts.set_timeout(1);
+
+    Https_proxy_client_connection conn(sock, false);
+    conn.set_options(opts);
+
+    // Catch every error here: the proxy thread must be joined.
+    std::string error;
+    try {
+      conn.process_session(Request("test_method", Param_list()));
+    } catch (const Client_request_error& e) {
+      error = e.what();
+    } catch (const std::exception& e) {
+      error = std::string("other error: ") + e.what();
+    }
+    BOOST_CHECK_EQUAL(error, "Invalid request: invalid character in CONNECT host");
+    sock.close();
+  }
+
+  proxy_thread.join();
+  proxy_sock.close();
+  BOOST_CHECK_EQUAL(received, "");
+}
+
 // Test proxy returning 407 Proxy Authentication Required
 // Covers https_client.cc lines 78-82
 BOOST_AUTO_TEST_CASE(https_proxy_auth_required)

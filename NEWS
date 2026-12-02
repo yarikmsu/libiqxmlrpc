@@ -124,8 +124,9 @@ Look into ChangeLog file for full list of changes.
       proxy that checked the first one could pass a request that ran as
       another user.
     * A header value with a control character other than a tab (NUL, \v,
-      \f, DEL, ...) is now rejected (HTTP 400 on the server, an
-      Http_header_error on the client), as RFC 9110 asks for NUL. Before,
+      \f, DEL, ...) is now rejected (HTTP 400 on the server; on the
+      client, Http_header_error for a response and Client_request_error
+      for a request it would send), as RFC 9110 asks for NUL. Before,
       only CR and LF were rejected, and the other bytes reached the
       application through get_xheaders(). Bytes from 0x80 up are still
       accepted.
@@ -156,8 +157,34 @@ Look into ChangeLog file for full list of changes.
       rejected with Malformed_packet. Before, it became code 0 or a wrong
       number ("20" gave 20), and the client threw an Error_response with
       that code.
+    * The client now checks the URI before it sends a request: a URI with
+      a space, CR, LF or another control byte makes execute() throw
+      Client_request_error. Before, it was put into the request line as
+      it was, so a URI built from untrusted input could add headers or a
+      second request. An empty URI is now sent as "/"; before, the
+      request line had two spaces ("POST  HTTP/1.0").
+    * Through an HTTPS proxy, a target host with a space or a control
+      byte now makes execute() throw Client_request_error before the
+      CONNECT line is sent. The proxy resolves that host, so before, such
+      a host was sent and could add a word to the CONNECT line
+      ("CONNECT internal.example:22 x:443 HTTP/1.0").
+    * The client no longer sends a Transfer-Encoding X-header; execute()
+      throws Client_request_error instead. The client frames the body
+      with Content-Length only, so a server that read the body as chunked
+      could find another request in it. Other X-headers named like the
+      client's own headers (Host, Authorization, User-Agent) still
+      replace them; Content-Length, Content-Type and Connection are still
+      overwritten.
 
   Compatibility notes:
+    * When execute() cannot build the request, it now throws the new
+      Client_request_error, an iqxmlrpc::Exception, and sends no request.
+      For a bad vhost or X-header, it threw http::Http_header_error
+      before, an Error_response with code 400, which looked like a 400
+      reply of the server; code that caught Error_response for these
+      errors must catch Client_request_error or iqxmlrpc::Exception
+      instead. A bad URI, a Transfer-Encoding X-header and a bad CONNECT
+      host were sent before, and are now refused in the same way.
     * The client rejects a response status code with leading zeros
       ("HTTP/1.1 0200 OK") with Malformed_packet; before, it was read as
       200. Error_response::what() now holds the whole reason phrase
@@ -168,13 +195,14 @@ Look into ChangeLog file for full list of changes.
       an HTTP token (empty, or with whitespace, a colon or a control
       character, such as "x-foo "). Before, such a name was sent, and the
       server read it in a lax way; now the server rejects it, so the
-      client fails before it sends.
+      client fails before it sends (execute() throws
+      Client_request_error).
     * In the same way, Header::set_option(), set_xheaders(),
       Header::set_server_header() and set_content_security_policy() now
       throw Http_header_error for a value with a control character other
       than a tab. Before, only CR and LF were refused. A client checks its
       vhost and X-headers when execute() builds the request, so the error
-      comes from execute(), and nothing is sent.
+      comes from execute() as Client_request_error, and nothing is sent.
     * A client that sends a request without Host, other than one with
       the exact request line "POST <uri> HTTP/1.0", now gets 400.
     * The server now accepts only a request line of the exact form

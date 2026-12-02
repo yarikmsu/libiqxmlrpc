@@ -2221,6 +2221,58 @@ BOOST_AUTO_TEST_CASE(valid_host_values_accepted)
     }
 }
 
+// The client puts the URI into its request line as it is. A space, CR, LF
+// or another control byte would split the line or the request, so the
+// header cannot be built.
+BOOST_AUTO_TEST_CASE(client_uri_with_space_or_control_byte_throws)
+{
+    const std::string uris[] = {
+        "/a b", "/a\tb", "/RPC2 HTTP/1.1\r\nHost: x\r\n\r\nPOST /admin", "/a\nb", "/a\rb",
+        std::string("/a\0b", 4), "/a\x7f",
+    };
+    for (const std::string& uri : uris) {
+        BOOST_TEST_CONTEXT("uri: " << uri) {
+            BOOST_CHECK_EXCEPTION(Request_header(uri, "localhost", 80), Http_header_error,
+                [](const Http_header_error& e) {
+                    return std::string(e.what()).find("invalid character in URI") !=
+                           std::string::npos;
+                });
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(client_uri_accepted)
+{
+    for (const char* uri : {"/RPC2", "/a?b=c&d=%20", "/\xc3\xa9", "http://a.example/RPC2"}) {
+        BOOST_TEST_CONTEXT("uri: " << uri) {
+            Request_header header(uri, "localhost", 80);
+            const std::string line = std::string("POST ") + uri + " HTTP/1.0\r\n";
+            BOOST_CHECK_EQUAL(header.dump().compare(0, line.size(), line), 0);
+        }
+    }
+}
+
+// An empty URI is sent as "/" (RFC 7230, 5.3.1): "POST  HTTP/1.0", with
+// two spaces, is not a valid request line.
+BOOST_AUTO_TEST_CASE(client_empty_uri_sent_as_slash)
+{
+    Request_header header("", "localhost", 80);
+    BOOST_CHECK_EQUAL(header.uri(), "/");
+    BOOST_CHECK_EQUAL(header.dump().compare(0, 17, "POST / HTTP/1.0\r\n"), 0);
+}
+
+// The client frames its body with Content-Length only. A Transfer-Encoding
+// X-header would be sent next to it, and a server that reads the body as
+// chunked would read another request from it.
+BOOST_AUTO_TEST_CASE(transfer_encoding_xheader_throws)
+{
+    Request_header header("/RPC2", "localhost", 80);
+    XHeaders xheaders;
+    xheaders["Transfer-Encoding"] = "chunked";
+    BOOST_CHECK_THROW(header.set_xheaders(xheaders), Http_header_error);
+    BOOST_CHECK(header.dump().find("transfer-encoding") == std::string::npos);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 // vim:ts=2:sw=2:et
