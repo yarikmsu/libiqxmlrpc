@@ -388,8 +388,32 @@ BOOST_FIXTURE_TEST_CASE(bad_request_parts_throw_client_request_error, Integratio
   Client<Http_client_connection> bad_uri(addr, "/a b");
   check(bad_uri, XHeaders(), "invalid character in URI");
 
+  // The vhost and a Host X-header must be a host (and port) that the
+  // server accepts; through an HTTP proxy, the vhost is also put into the
+  // absolute URI.
   Client<Http_client_connection> bad_vhost(addr, "/RPC2", "a\x01");
-  check(bad_vhost, XHeaders(), "control character in header value");
+  check(bad_vhost, XHeaders(), "invalid vhost");
+  Client<Http_client_connection> vhost_with_port(addr, "/RPC2", "a:22");
+  check(vhost_with_port, XHeaders(), "invalid vhost");
+  XHeaders bad_host;
+  bad_host["Host"] = "api example";
+  check(client, bad_host, "invalid Host header");
+  XHeaders good_host;
+  good_host["Host"] = "api.example:8080";
+  BOOST_CHECK_EQUAL(
+      client.execute("echo", Param_list{Value("host")}, good_host).value().get_string(),
+      "host");
+
+  // The client sends its body at once and reads the first reply as the
+  // final one, so it cannot take a "100 Continue".
+  XHeaders expect;
+  expect["Expect"] = "100-continue";
+  check(client, expect, "Expect is not supported");
+
+  // The server splits "user:password" at the first colon.
+  Client<Http_client_connection> colon_user(addr);
+  colon_user.set_authinfo("svc:admin", "pw");
+  check(colon_user, XHeaders(), "colon in user name");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -1868,54 +1868,60 @@ BOOST_AUTO_TEST_CASE(https_proxy_error_response)
   }
 }
 
-// The target host goes into the CONNECT line as it is. A host with a space
-// or a control byte (it is resolved by the proxy, not here) would add a
-// word to that line, so the client throws Client_request_error and sends
-// nothing to the proxy.
+// The target host goes into the CONNECT line as it is, and the proxy
+// resolves it, not this side. A space, a ':' or a '/' in it would add a word
+// or move the place where the port starts ("CONNECT internal.example:22:443"),
+// so the client throws Client_request_error and sends nothing to the proxy.
 BOOST_AUTO_TEST_CASE(https_proxy_bad_connect_host_throws_client_request_error)
 {
-  Socket proxy_sock;
-  proxy_sock.bind(Inet_addr("127.0.0.1", 0));
-  const int port = proxy_sock.get_addr().get_port();
-  proxy_sock.listen(1);
+  for (const char* host : {"internal.example:22 x", "internal.example:22",
+                           "internal.example:22/", "a@internal.example", "::1"}) {
+    BOOST_TEST_CONTEXT("host: " << host) {
+      Socket proxy_sock;
+      proxy_sock.bind(Inet_addr("127.0.0.1", 0));
+      const int port = proxy_sock.get_addr().get_port();
+      proxy_sock.listen(1);
 
-  std::string received;
-  std::thread proxy_thread([&proxy_sock, &received]() {
-    try {
-      Socket client = proxy_sock.accept();
-      char buf[1024];
-      for (size_t n; (n = client.recv(buf, sizeof(buf))) > 0; )
-        received.append(buf, n);
-      client.close();
-    } catch (...) { (void)0; }
-  });
+      std::string received;
+      std::thread proxy_thread([&proxy_sock, &received]() {
+        try {
+          Socket client = proxy_sock.accept();
+          char buf[1024];
+          for (size_t n; (n = client.recv(buf, sizeof(buf))) > 0; )
+            received.append(buf, n);
+          client.close();
+        } catch (...) { (void)0; }
+      });
 
-  {
-    Socket sock;
-    sock.connect(Inet_addr("127.0.0.1", port));
+      {
+        Socket sock;
+        sock.connect(Inet_addr("127.0.0.1", port));
 
-    Client_options opts(Inet_addr("internal.example:22 x", 443), "/RPC2", "api.example");
-    opts.set_timeout(1);
+        Client_options opts(Inet_addr(host, 443), "/RPC2", "api.example");
+        opts.set_timeout(1);
 
-    Https_proxy_client_connection conn(sock, false);
-    conn.set_options(opts);
+        // conn owns the socket from here: its destructor closes it, and
+        // the proxy thread then sees the end of the stream.
+        Https_proxy_client_connection conn(sock, false);
+        conn.set_options(opts);
 
-    // Catch every error here: the proxy thread must be joined.
-    std::string error;
-    try {
-      conn.process_session(Request("test_method", Param_list()));
-    } catch (const Client_request_error& e) {
-      error = e.what();
-    } catch (const std::exception& e) {
-      error = std::string("other error: ") + e.what();
+        // Catch every error here: the proxy thread must be joined.
+        std::string error;
+        try {
+          conn.process_session(Request("test_method", Param_list()));
+        } catch (const Client_request_error& e) {
+          error = e.what();
+        } catch (const std::exception& e) {
+          error = std::string("other error: ") + e.what();
+        }
+        BOOST_CHECK_EQUAL(error, "Invalid request: invalid CONNECT host");
+      }
+
+      proxy_thread.join();
+      proxy_sock.close();
+      BOOST_CHECK_EQUAL(received, "");
     }
-    BOOST_CHECK_EQUAL(error, "Invalid request: invalid character in CONNECT host");
-    sock.close();
   }
-
-  proxy_thread.join();
-  proxy_sock.close();
-  BOOST_CHECK_EQUAL(received, "");
 }
 
 // Test proxy returning 407 Proxy Authentication Required

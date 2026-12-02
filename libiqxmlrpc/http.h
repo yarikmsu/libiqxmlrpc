@@ -165,7 +165,8 @@ public:
   Request_header( Verification_level, const std::string& to_parse );
   //! A header to send. An empty uri is sent as "/".
   /*! \throws Http_header_error for a uri with a space, a control byte or
-      DEL, and for a vhost with a control byte other than a tab.
+      DEL, and for a vhost that is not a host name, an IPv4 address or an
+      IP literal in "[ ]".
   */
   Request_header( const std::string& uri, const std::string& vhost, int port );
 
@@ -175,6 +176,10 @@ public:
 
   bool has_authinfo() const;
   void get_authinfo(std::string& user, std::string& password) const;
+  //! Set Basic auth.
+  /*! \throws Http_header_error for a user with a colon, and for a control
+      character in the user or the password.
+  */
   void set_authinfo(const std::string& user, const std::string& password);
 
 private:

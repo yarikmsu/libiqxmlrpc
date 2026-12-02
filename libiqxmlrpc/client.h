@@ -38,16 +38,20 @@ public:
 
   //! Perform Remote Procedure Call
   /*! \throws Client_request_error if the request cannot be built: a URI
-      with a space or a control byte, a vhost or X-header that is not a
-      valid header, a Transfer-Encoding X-header, or (through an HTTPS
-      proxy) a target host with a space or a control byte. The connection
-      may be opened, but no request is sent.
+      with a space or a control byte; a vhost, Host X-header or (through
+      an HTTPS proxy) target host that is not a host name, an IPv4 address
+      or an IP literal; an X-header that is not a valid header; a
+      Transfer-Encoding or Expect X-header; or a user name with a colon.
+      The connection may be opened, but no request is sent.
       \throws http::Error_response if the server replies with a status
-      other than 200. A bad response throws one of its subclasses too:
-      http::Http_header_error (code 400) or http::Length_required (code
-      411) then describe the response, not a status sent by the server.
+      other than 200. A bad response may throw a subclass of it too (such
+      as http::Http_header_error, http::Length_required or
+      http::Expectation_failed), whose code then describes the response,
+      not a status sent by the server.
       \throws http::Malformed_packet, http::Response_too_large,
-      Client_timeout or iqnet::network_error for a bad or missing response.
+      Client_timeout, iqnet::network_error or an SSL error for a bad or
+      missing response, and a parse error for a response body that is
+      not valid XML-RPC.
   */
   Response execute( const std::string&, const Param_list&, const XHeaders& xheaders = XHeaders() );
 
