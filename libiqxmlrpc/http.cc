@@ -97,19 +97,26 @@ void split_by_chars_sv(Container& result, std::string_view s, const char* delims
   }
 }
 
-// The characters allowed in a header name (tchar, RFC 7230, 3.2.6).
-constexpr std::array<bool, 256> make_tchar_table()
+// A table of the bytes that are letters, digits or in extra.
+constexpr std::array<bool, 256> make_char_table(const char* extra)
 {
   std::array<bool, 256> table{};
   for (int c = '0'; c <= '9'; ++c) table[c] = true;
   for (int c = 'a'; c <= 'z'; ++c) table[c] = true;
   for (int c = 'A'; c <= 'Z'; ++c) table[c] = true;
-  for (const char* p = "!#$%&'*+-.^_`|~"; *p; ++p)
+  for (const char* p = extra; *p; ++p)
     table[static_cast<unsigned char>(*p)] = true;
   return table;
 }
 
-constexpr std::array<bool, 256> tchar_table = make_tchar_table();
+// The characters allowed in a header name (tchar, RFC 7230, 3.2.6).
+constexpr std::array<bool, 256> tchar_table = make_char_table("!#$%&'*+-.^_`|~");
+
+// The characters allowed in a Host value: uri-host [":" port] (RFC 7230,
+// 5.4), that is the RFC 3986 unreserved, pct-encoded and sub-delims
+// characters, ":" and the "[" "]" of an IPv6 literal. The comma is left
+// out, although RFC 3986 allows it: a proxy may read "a, b" as a list.
+constexpr std::array<bool, 256> host_char_table = make_char_table("-._~%!$&'()*+;=:[]");
 
 // SECURITY: A value must not hold a control byte other than HTAB. CR and LF
 // would inject a header line. RFC 9110, 5.5 asks to reject NUL as well: a C
@@ -136,6 +143,43 @@ inline void validate_header(const std::string& name, const std::string& value) {
     throw Http_header_error("invalid character in header name");
   if (has_control_byte(value))
     throw Http_header_error("control character in header value");
+}
+
+// "HTTP/1." and one digit (RFC 7230, 2.6).
+inline bool is_http1_version(std::string_view v) {
+  return v.size() == 8 && v.compare(0, 7, "HTTP/1.") == 0 && v[7] >= '0' && v[7] <= '9';
+}
+
+// SECURITY (CWE-444): the request line must be "POST <uri> HTTP/1.x" with
+// single spaces (RFC 7230, 3.1.1), and hold no control byte, not even a
+// tab. A NUL or "\x01" would reach uri(), and a proxy may split a line
+// with a tab or two spaces in another place, or keep "/a b" as one URI.
+// parts are the words of line, as views into it.
+void check_request_line(const std::string& line, const std::vector<std::string_view>& parts)
+{
+  if (has_control_byte(line) || line.find('\t') != std::string::npos)
+    throw Http_header_error("control character in request line");
+
+  // With no control byte left, only a space separates the words, so each
+  // word must start one byte after the one before.
+  const char* next = line.data();
+  for (std::string_view part : parts) {
+    if (part.data() != next)
+      throw Http_header_error("bad request line");
+    next = part.data() + part.size() + 1;
+  }
+  if (parts.size() != 3 || next != line.data() + line.size() + 1 ||
+      !is_http1_version(parts[2]))
+    throw Http_header_error("bad request line");
+}
+
+// SECURITY: a proxy that routes by Host may read "a, b" or "a b" in
+// another way than the server it sends the request to.
+void check_host_value(const std::string& host)
+{
+  if (!std::all_of(host.begin(), host.end(),
+                   [](unsigned char c) { return host_char_table[c]; }))
+    throw Http_header_error("invalid Host header");
 }
 
 } // anonymous namespace
@@ -524,9 +568,11 @@ Request_header::Request_header(Verification_level lev, const std::string& to_par
   set_option_default(names::host, "");
   set_option_default(names::user_agent, "unknown");
 
-  // parse method - using string_view for zero-allocation tokenization
+  // parse method - using string_view for zero-allocation tokenization. The
+  // separators are a fixed set: std::isspace depends on the locale, and may
+  // take a byte such as 0xA0 for a space.
   std::vector<std::string_view> method_line;
-  split_by_whitespace_sv(method_line, get_head_line());
+  split_by_chars_sv(method_line, get_head_line(), " \t\v\f\r\n");
 
   if (method_line.empty())
     throw Bad_request();
@@ -545,6 +591,9 @@ Request_header::Request_header(Verification_level lev, const std::string& to_par
   // sends HTTP/1.0, and always sends Host.
   if (!has_host && get_head_line() != "POST " + uri_ + " HTTP/1.0")
     throw Http_header_error("missing Host header");
+
+  check_request_line(get_head_line(), method_line);
+  check_host_value(host());
 }
 
 Request_header::Request_header(

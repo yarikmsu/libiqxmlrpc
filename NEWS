@@ -135,6 +135,21 @@ Look into ChangeLog file for full list of changes.
       ("http/1.1", "HTTP/1.2", a tab or two spaces between the parts) is
       treated as HTTP/1.1, as a proxy may read it that way. The
       libiqxmlrpc client sends HTTP/1.0 and always sends Host.
+    * The request line must now be "POST <uri> HTTP/1.x", with single
+      spaces and no control character, a tab included; other lines are
+      rejected ("POST /a\0b HTTP/1.1", "POST /a b HTTP/1.1", two spaces,
+      an extra word, a missing version). Before, the line was split at
+      any whitespace: "POST /a b HTTP/1.1" gave the URI "/a" while a
+      proxy may keep "/a b", and a NUL or another control byte reached
+      the application through Request_header::uri(). The split no longer
+      depends on the locale either, which could take a byte such as 0xA0
+      for a space.
+    * A Host value must now be a host name or address with an optional
+      port: letters, digits, "-._~%!$&'()*+;=", ":" and the brackets of
+      an IPv6 address. Other values, such as "a.example, b.example" or
+      "a b", get 400. Before, any value was accepted, and a proxy that
+      routes by Host could read it in another way than the server. An
+      empty Host is still allowed.
     * The client keeps the whole reason phrase of a response: an
       Error_response for "404 Not Found" now says "Not Found", not "Not".
       A status code that is not 3 digits ("HTTP/1.1 abc OK") is now
@@ -162,6 +177,10 @@ Look into ChangeLog file for full list of changes.
       comes from execute(), and nothing is sent.
     * A client that sends a request without Host, other than one with
       the exact request line "POST <uri> HTTP/1.0", now gets 400.
+    * A client whose request line has a tab or two spaces between its
+      parts, or a version other than HTTP/1.x, or that sends a Host value
+      with a comma, a space or a byte from 0x80 up (a host name that is
+      not in punycode), now gets 400.
     * On macOS, BSD and Windows, sockets that iqnet::Acceptor accepts are
       now non-blocking from the start, because they inherit the mode of
       the listening socket. The built-in HTTP and HTTPS servers are not
