@@ -949,6 +949,38 @@ BOOST_FIXTURE_TEST_CASE(bad_request_line_or_host_value_returns_400, IntegrationF
     BOOST_CHECK_EQUAL(client->execute("echo", Value("after")).value().get_string(), "after");
 }
 
+// A method that lets an Error_response of another server go makes the
+// server send that code and phrase. A control byte in the phrase (ESC,
+// NUL) is sent as a space, so it does not reach the status line.
+BOOST_FIXTURE_TEST_CASE(relayed_phrase_control_bytes_replaced, IntegrationFixture)
+{
+    start_server(1, 134);  // serial executor: the method's exception reaches Server
+
+    auto call = [this](const std::string& method) {
+        const std::string body =
+            "<?xml version=\"1.0\"?><methodCall><methodName>" + method +
+            "</methodName><params></params></methodCall>";
+        return send_raw_http_until_eof("127.0.0.1", port_,
+            "POST /RPC2 HTTP/1.0\r\nHost: localhost\r\nContent-Type: text/xml\r\n"
+            "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+    };
+
+    const std::string response = call("relay_http_error");
+    BOOST_CHECK_MESSAGE(response.rfind("HTTP/1.1 502 Bad [31m gateway x\r\n", 0) == 0,
+                        "response: " << response);
+    BOOST_CHECK_EQUAL(count_status_lines(response), 1u);
+
+    // A relayed code that is not a final status (1xx, or outside 200-599)
+    // would be read as an interim reply, and the client would wait for
+    // another one. The server sends 500 instead.
+    const std::string response_101 = call("relay_http_101");
+    BOOST_CHECK_MESSAGE(response_101.rfind("HTTP/1.1 500 ", 0) == 0,
+                        "response: " << response_101);
+
+    auto client = create_client();
+    BOOST_CHECK_EQUAL(client->execute("echo", Value("after")).value().get_string(), "after");
+}
+
 // A client that sends its request and then half-closes (nc -N, or
 // shutdown() after the last write) must get the error reply. The server
 // must not see the end of input before it has sent the reply.

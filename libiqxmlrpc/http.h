@@ -341,9 +341,11 @@ public:
 //! Can be sent as error response to client.
 class LIBIQXMLRPC_API Error_response: public Packet, public Exception {
 public:
+  // what() uses the phrase of the header, which has its control bytes
+  // replaced, so a phrase from another server does not reach a log as is.
   Error_response( const std::string& phrase, int code ):
     Packet( new Response_header(code, phrase), "" ),
-    Exception( "HTTP: " + phrase ) {}
+    Exception( "HTTP: " + static_cast<const Response_header*>(header())->phrase() ) {}
 
   ~Error_response() noexcept override = default;
 

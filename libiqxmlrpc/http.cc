@@ -112,10 +112,13 @@ constexpr std::array<bool, 256> host_char_table = make_char_table("-._~%!$&'()*+
 // API cuts "a\0b" at the NUL, while a proxy may keep all of it. The other
 // control bytes (\v, \f, DEL, ...) are rejected too, as proxies treat them
 // differently. Bytes from 0x80 up (obs-text) are allowed.
+inline bool is_control_byte(char ch) {
+  const auto c = static_cast<unsigned char>(ch);
+  return (c < 0x20 && c != '\t') || c == 0x7f;
+}
+
 inline bool has_control_byte(const std::string& value) {
-  return std::any_of(value.begin(), value.end(), [](unsigned char c) {
-    return (c < 0x20 && c != '\t') || c == 0x7f;
-  });
+  return std::any_of(value.begin(), value.end(), is_control_byte);
 }
 
 // SECURITY: Validate a header before it is stored, parsed or to be sent.
@@ -717,6 +720,12 @@ Response_header::Response_header(Verification_level lev, const std::string& to_p
     throw Malformed_packet("Bad response");
   }
 
+  // The line starts with exactly "HTTP/1.x " (RFC 7230, 3.1.2).
+  const std::string& line = get_head_line();
+  if (line.size() < 9 || !is_http1_version(std::string_view(line).substr(0, 8)) ||
+      line[8] != ' ')
+    throw Malformed_packet("Bad response version");
+
   // RFC 7230, 3.1.2: the status code is exactly 3 digits.
   const std::string_view status = resp_line[1];
   if (status.size() != 3 || !all_digits(status))
@@ -735,6 +744,12 @@ Response_header::Response_header( int c, const std::string& p ):
   code_(c),
   phrase_(p)
 {
+  // SECURITY: the phrase may come from another server, when a method lets
+  // its Error_response go, or from the application. A control byte would
+  // reach the status line: CR LF would start a header, and a NUL cut a
+  // short phrase in dump_head() but was sent as is in a long one.
+  std::replace_if(phrase_.begin(), phrase_.end(), is_control_byte, ' ');
+
   set_option(names::date, current_date());
 
   // SECURITY: Allow hiding or customizing server version disclosure

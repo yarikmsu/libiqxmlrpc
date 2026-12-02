@@ -157,6 +157,23 @@ Look into ChangeLog file for full list of changes.
       rejected with Malformed_packet. Before, it became code 0 or a wrong
       number ("20" gave 20), and the client threw an Error_response with
       that code.
+    * The client now rejects a response whose status line does not start
+      with exactly "HTTP/1.", one digit and a space, with
+      Malformed_packet. Before, any first word was taken, so "XYZ 200 OK"
+      was read as a 200.
+    * A reason phrase to send (Response_header(code, phrase), and so
+      Error_response) now has each control character other than a tab
+      replaced with a space, and Error_response::what() uses that phrase.
+      With the serial executor, a method that lets an Error_response of
+      another server go makes the server send that code and phrase.
+      Before, an ESC or NUL in the phrase reached the status line and the
+      server's log (a NUL cut a short phrase, but was sent in a long
+      one), and a phrase from the application with CR LF added a header
+      line.
+    * In the same case, a code outside 200-599 (such as 101 from the
+      other server) is now sent as 500. Before, the server sent it as its
+      final reply, and a client or proxy took a 1xx for an interim reply
+      and waited for another one.
     * The client now checks the URI before it sends a request: a URI with
       a space, CR, LF or another control byte makes execute() throw
       Client_request_error. Before, it was put into the request line as
@@ -197,6 +214,9 @@ Look into ChangeLog file for full list of changes.
       overwritten.
 
   Compatibility notes:
+    * The client rejects a status line whose version is not exactly
+      "HTTP/1.<digit>" followed by a space ("http/1.1", "HTTP/2.0",
+      " HTTP/1.1 200 OK") with Malformed_packet.
     * When execute() cannot build the request, it now throws the new
       Client_request_error, an iqxmlrpc::Exception, and sends no request
       (it may still open the connection first, and a keep-alive client
