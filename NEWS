@@ -177,10 +177,16 @@ Look into ChangeLog file for full list of changes.
       comes from execute(), and nothing is sent.
     * A client that sends a request without Host, other than one with
       the exact request line "POST <uri> HTTP/1.0", now gets 400.
-    * A client whose request line has a tab or two spaces between its
-      parts, or a version other than HTTP/1.x, or that sends a Host value
-      with a comma, a space or a byte from 0x80 up (a host name that is
-      not in punycode), now gets 400.
+    * The server now accepts only a request line of the exact form
+      "POST <uri> HTTP/1.x": single spaces between the three parts, no
+      space at the start or end, no space inside the URI, and no tab or
+      other control character. Any other line now gets 400. A libiqxmlrpc
+      client of an earlier release sends such a line when its URI is
+      empty or has a space.
+    * A Host value may now hold only ASCII letters, digits and the
+      characters - . _ ~ % ! $ & ' ( ) * + ; = : [ ]. A value with any
+      other character, such as a space, a comma, "@", "/", "|" or a byte
+      from 0x80 up (a host name that is not in punycode), now gets 400.
     * On macOS, BSD and Windows, sockets that iqnet::Acceptor accepts are
       now non-blocking from the start, because they inherit the mode of
       the listening socket. The built-in HTTP and HTTPS servers are not
