@@ -15,7 +15,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cctype>
 #include <cstring>
 #include <ctime>
 #include <functional>
@@ -29,10 +28,19 @@ namespace http {
 
 namespace {
 
-// Helper: convert string to lowercase in-place
+// Helper: convert ASCII letters to lowercase in-place. std::tolower is not
+// used: it follows the locale, and in a Turkish one 'I' becomes 0xFD or
+// stays 'I', so "BASIC" would not match "basic".
 inline void to_lower_inplace(std::string& s) {
-  std::transform(s.begin(), s.end(), s.begin(),
-    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  std::transform(s.begin(), s.end(), s.begin(), [](char c) {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c | 0x20) : c;
+  });
+}
+
+// Helper: the whitespace of the C locale. std::isspace is not used: in
+// some locales it takes a byte such as 0xA0 for a space.
+inline bool is_c_space(char c) {
+  return c == ' ' || (c >= '\t' && c <= '\r');
 }
 
 // Helper: check if all characters are ASCII digits. std::isdigit is not
@@ -65,12 +73,12 @@ void split_by_whitespace_sv(Container& result, std::string_view s) {
 
   while (start < len) {
     // Skip leading whitespace
-    while (start < len && std::isspace(static_cast<unsigned char>(s[start]))) ++start;
+    while (start < len && is_c_space(s[start])) ++start;
     if (start >= len) break;
 
     // Find end of token
     size_t end = start;
-    while (end < len && !std::isspace(static_cast<unsigned char>(s[end]))) ++end;
+    while (end < len && !is_c_space(s[end])) ++end;
 
     result.push_back(s.substr(start, end - start));
     start = end;
@@ -398,10 +406,7 @@ void Header::parse(const std::string& s, bool join_folded_lines)
     // Lowercase name. set_option() checks that it is a token, so whitespace
     // before the colon (RFC 7230, 3.2.4) is rejected too.
     opt_name.assign(pos, colon);
-    // Fast ASCII lowercase: 'A'-'Z' have bit 5 clear, 'a'-'z' have it set
-    std::transform(opt_name.begin(), opt_name.end(), opt_name.begin(), [](char c) {
-      return (c >= 'A' && c <= 'Z') ? static_cast<char>(c | 0x20) : c;
-    });
+    to_lower_inplace(opt_name);
 
     std::string opt_value = trimmed(colon + 1, line_end);
 
