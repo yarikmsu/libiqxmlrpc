@@ -920,6 +920,35 @@ BOOST_FIXTURE_TEST_CASE(http11_request_without_host_returns_400, IntegrationFixt
     BOOST_CHECK_MESSAGE(response.rfind("HTTP/1.1 200", 0) == 0, "response: " << response);
 }
 
+// A request line with a control byte or not of the form "POST <uri>
+// HTTP/1.x", and a Host value that is not a host name, get 400, with one
+// status line, and the server keeps serving.
+BOOST_FIXTURE_TEST_CASE(bad_request_line_or_host_value_returns_400, IntegrationFixture)
+{
+    start_server(1, 132);
+
+    const std::string requests[] = {
+        std::string("POST /a\0b HTTP/1.1\r\nHost: localhost\r\n", 37),
+        "POST /RPC2\tHTTP/1.1\r\nHost: localhost\r\n",
+        "POST /a b HTTP/1.1\r\nHost: localhost\r\n",
+        "POST /RPC2 HTTP/1.1\r\nHost: a.example, b.example\r\n",
+        "POST /RPC2 HTTP/1.1\r\nHost: a b\r\n",
+    };
+
+    for (const std::string& head : requests) {
+        const std::string request =
+            head + "Content-Type: text/xml\r\nContent-Length: 5\r\n\r\nhello";
+
+        const std::string response = send_raw_http_until_eof("127.0.0.1", port_, request);
+        BOOST_CHECK_MESSAGE(response.rfind("HTTP/1.1 400", 0) == 0,
+                            "request: " << head << " response: " << response);
+        BOOST_CHECK_EQUAL(count_status_lines(response), 1u);
+    }
+
+    auto client = create_client();
+    BOOST_CHECK_EQUAL(client->execute("echo", Value("after")).value().get_string(), "after");
+}
+
 // A client that sends its request and then half-closes (nc -N, or
 // shutdown() after the last write) must get the error reply. The server
 // must not see the end of input before it has sent the reply.

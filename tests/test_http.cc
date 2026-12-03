@@ -2085,6 +2085,142 @@ BOOST_AUTO_TEST_CASE(http11_request_with_empty_host_accepted)
     BOOST_CHECK_EQUAL(header.host(), "");
 }
 
+// A control byte in the request line gets 400, also a tab between the
+// parts. uri() must not return a NUL or another control byte to the
+// application.
+BOOST_AUTO_TEST_CASE(control_byte_in_request_line_throws)
+{
+    const std::string lines[] = {
+        std::string("POST /a\0b HTTP/1.1", 18), "POST /a\x01" "b HTTP/1.1",
+        "POST /RPC2\x7f HTTP/1.1", "POST\t/RPC2 HTTP/1.1", "POST /RPC2\tHTTP/1.1",
+        "POST /RPC2\vHTTP/1.1", "POST /RPC2\fHTTP/1.1", "POST /RPC2 HTTP/1.0\t",
+    };
+    for (const std::string& line : lines) {
+        BOOST_TEST_CONTEXT("request line: " << line) {
+            BOOST_CHECK_EXCEPTION(
+                Request_header(HTTP_CHECK_WEAK, line + "\r\nhost: a\r\ncontent-length: 0"),
+                Http_header_error, [](const Http_header_error& e) {
+                    return std::string(e.what()).find("control character in request line") !=
+                           std::string::npos;
+                });
+        }
+    }
+}
+
+// An HTTP/1.0 line may leave out Host, but not hold a control byte: "\x01"
+// does not split the line, so the line looks exact.
+BOOST_AUTO_TEST_CASE(control_byte_in_http10_line_without_host_throws)
+{
+    BOOST_CHECK_EXCEPTION(
+        Request_header(HTTP_CHECK_WEAK, "POST /a\x01" "b HTTP/1.0\r\ncontent-length: 0"),
+        Http_header_error, [](const Http_header_error& e) {
+            return std::string(e.what()).find("control character in request line") !=
+                   std::string::npos;
+        });
+}
+
+// The method is checked first: a control byte in it gets 405.
+BOOST_AUTO_TEST_CASE(control_byte_in_method_is_method_not_allowed)
+{
+    BOOST_CHECK_THROW(
+        Request_header(HTTP_CHECK_WEAK, "POST\x01 /RPC2 HTTP/1.1\r\nhost: a\r\ncontent-length: 0"),
+        Method_not_allowed);
+}
+
+// The request line is "POST <uri> HTTP/1.x" with single spaces (RFC 7230,
+// 3.1.1), also when Host is there. Before, it was split at any whitespace,
+// so "POST /a b HTTP/1.1" gave the URI "/a", while a proxy may keep "/a b".
+BOOST_AUTO_TEST_CASE(bad_request_line_shape_throws)
+{
+    const char* const lines[] = {
+        "POST  /RPC2 HTTP/1.1", "POST /RPC2  HTTP/1.1", "POST /a b HTTP/1.1",
+        "POST /RPC2 HTTP/1.1 x", "POST /RPC2", " POST /RPC2 HTTP/1.1", "POST /RPC2 HTTP/1.1 ",
+        "POST  HTTP/1.1", "POST /RPC2 FOO/9", "POST /RPC2 HTTP/2.0", "POST /RPC2 HTTP/1.01",
+        "POST /RPC2 http/1.1", "POST /RPC2 HTTP/1.x",
+    };
+    for (const char* line : lines) {
+        BOOST_TEST_CONTEXT("request line: " << line) {
+            BOOST_CHECK_EXCEPTION(
+                Request_header(HTTP_CHECK_WEAK,
+                               std::string(line) + "\r\nhost: a\r\ncontent-length: 0"),
+                Http_header_error, [](const Http_header_error& e) {
+                    return std::string(e.what()).find("bad request line") != std::string::npos;
+                });
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(http1_request_lines_accepted)
+{
+    for (const char* version : {"HTTP/1.0", "HTTP/1.1", "HTTP/1.2"}) {
+        BOOST_TEST_CONTEXT("version: " << version) {
+            Request_header header(HTTP_CHECK_WEAK, std::string("POST /RPC2 ") + version +
+                                                       "\r\nhost: a\r\ncontent-length: 0");
+            BOOST_CHECK_EQUAL(header.uri(), "/RPC2");
+        }
+    }
+}
+
+// Bytes from 0x80 up are not control bytes, and do not split the line: the
+// URI keeps them. (std::isspace may take 0xA0 for a space in some locales.)
+BOOST_AUTO_TEST_CASE(non_ascii_uri_accepted)
+{
+    for (const char* uri : {"/\xc3\xa9", "/a\xa0" "b", "/a\x85" "b"}) {
+        BOOST_TEST_CONTEXT("uri: " << uri) {
+            Request_header header(HTTP_CHECK_WEAK, std::string("POST ") + uri +
+                                                       " HTTP/1.1\r\nhost: a\r\ncontent-length: 0");
+            BOOST_CHECK_EQUAL(header.uri(), uri);
+        }
+    }
+}
+
+// The Host value is checked on an HTTP/1.0 line too.
+BOOST_AUTO_TEST_CASE(invalid_host_value_in_http10_request_throws)
+{
+    BOOST_CHECK_EXCEPTION(
+        Request_header(HTTP_CHECK_WEAK, "POST /RPC2 HTTP/1.0\r\nhost: a b\r\ncontent-length: 0"),
+        Http_header_error, [](const Http_header_error& e) {
+            return std::string(e.what()).find("invalid Host header") != std::string::npos;
+        });
+}
+
+// A Host value must be uri-host [":" port] (RFC 7230, 5.4): a proxy that
+// routes by Host may read "a, b" as a list or cut "a b" at the space, and
+// route to another host than the one checked. The comma is rejected too,
+// although RFC 3986 allows it in a host name.
+BOOST_AUTO_TEST_CASE(invalid_host_value_throws)
+{
+    const char* const hosts[] = {
+        "a b", "a\tb", "a.example, b.example", "a,b", "a/b", "user@a", "a?b", "a#b",
+        "a\\b", "\"a\"", "<a>", "a{b}", "a|b", "a^b", "a`b", "a\xc3\xa9",
+    };
+    for (const char* host : hosts) {
+        BOOST_TEST_CONTEXT("host: " << host) {
+            BOOST_CHECK_EXCEPTION(
+                Request_header(HTTP_CHECK_WEAK, std::string("POST /RPC2 HTTP/1.1\r\nhost: ") +
+                                                    host + "\r\ncontent-length: 0"),
+                Http_header_error, [](const Http_header_error& e) {
+                    return std::string(e.what()).find("invalid Host header") != std::string::npos;
+                });
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(valid_host_values_accepted)
+{
+    const char* const hosts[] = {
+        "localhost", "localhost:8080", "127.0.0.1:5224", "[::1]:8080", "[fe80::1%25en0]",
+        "a-b.example_c~d", "%41", "a!$&'()*+;=b", "A.EXAMPLE",
+    };
+    for (const char* host : hosts) {
+        BOOST_TEST_CONTEXT("host: " << host) {
+            Request_header header(HTTP_CHECK_WEAK, std::string("POST /RPC2 HTTP/1.1\r\nhost: ") +
+                                                       host + "\r\ncontent-length: 0");
+            BOOST_CHECK_EQUAL(header.host(), host);
+        }
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 // vim:ts=2:sw=2:et
