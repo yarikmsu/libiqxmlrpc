@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <string_view>
 
 namespace iqxmlrpc {
@@ -31,8 +32,9 @@ constexpr std::array<bool, 256> make_char_table(const char* extra)
 // The characters of a host name or IPv4 address: the RFC 3986 unreserved,
 // pct-encoded and sub-delims characters, without the comma (a proxy may
 // read "a, b" as a list). An IP literal in "[ ]" may also hold ':'.
-constexpr std::array<bool, 256> reg_name_char_table = make_char_table("-._~%!$&'()*+;=");
-constexpr std::array<bool, 256> ip_literal_char_table = make_char_table("-._~%!$&'()*+;=:");
+// inline: is_host_and_port() is inline, so every file must see one object.
+inline constexpr std::array<bool, 256> reg_name_char_table = make_char_table("-._~%!$&'()*+;=");
+inline constexpr std::array<bool, 256> ip_literal_char_table = make_char_table("-._~%!$&'()*+;=:");
 
 //! True if value is uri-host [":" port] (RFC 7230, 5.4): a host name or
 //! IPv4 address, or an IP literal in "[ ]", then an optional ":" and digits.
@@ -47,13 +49,13 @@ inline bool is_host_and_port(std::string_view value)
   std::string_view host;
   std::string_view port;
   if (literal) {
-    const size_t close = value.find(']');
+    const std::size_t close = value.find(']');
     if (close == std::string_view::npos || close == 1)
       return false;
     host = value.substr(1, close - 1);
     port = value.substr(close + 1);
   } else {
-    const size_t colon = value.find(':');
+    const std::size_t colon = value.find(':');
     host = value.substr(0, colon);
     if (colon != std::string_view::npos)
       port = value.substr(colon);

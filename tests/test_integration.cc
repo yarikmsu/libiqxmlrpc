@@ -1893,7 +1893,10 @@ BOOST_AUTO_TEST_CASE(https_proxy_bad_connect_host_throws_client_request_error)
         } catch (...) { (void)0; }
       });
 
-      {
+      // Catch every error, also one in the setup: the proxy thread must be
+      // joined, or its destructor calls std::terminate.
+      std::string error;
+      try {
         Socket sock;
         sock.connect(Inet_addr("127.0.0.1", port));
 
@@ -1904,18 +1907,13 @@ BOOST_AUTO_TEST_CASE(https_proxy_bad_connect_host_throws_client_request_error)
         // the proxy thread then sees the end of the stream.
         Https_proxy_client_connection conn(sock, false);
         conn.set_options(opts);
-
-        // Catch every error here: the proxy thread must be joined.
-        std::string error;
-        try {
-          conn.process_session(Request("test_method", Param_list()));
-        } catch (const Client_request_error& e) {
-          error = e.what();
-        } catch (const std::exception& e) {
-          error = std::string("other error: ") + e.what();
-        }
-        BOOST_CHECK_EQUAL(error, "Invalid request: invalid CONNECT host");
+        conn.process_session(Request("test_method", Param_list()));
+      } catch (const Client_request_error& e) {
+        error = e.what();
+      } catch (const std::exception& e) {
+        error = std::string("other error: ") + e.what();
       }
+      BOOST_CHECK_EQUAL(error, "Invalid request: invalid CONNECT host");
 
       proxy_thread.join();
       proxy_sock.close();

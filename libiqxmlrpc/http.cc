@@ -593,6 +593,12 @@ Request_header::Request_header(
   // An empty path is sent as "/" (RFC 7230, 5.3.1).
   uri_(req_uri.empty() ? "/" : req_uri)
 {
+  // The vhost is checked first: through an HTTP proxy it is also in the
+  // URI, and the error should name it.
+  std::string host_opt = vhost + ":" + std::to_string(port);
+  if (!is_host_and_port(host_opt))
+    throw Http_header_error("invalid vhost");
+
   // SECURITY: the URI goes into the request line as it is. A space, CR, LF
   // or another control byte would end the line or the request there, and
   // the rest would be read as headers or as a second request.
@@ -600,9 +606,6 @@ Request_header::Request_header(
                   [](unsigned char c) { return c <= 0x20 || c == 0x7f; }))
     throw Http_header_error("invalid character in URI");
 
-  std::string host_opt = vhost + ":" + std::to_string(port);
-  if (!is_host_and_port(host_opt))
-    throw Http_header_error("invalid vhost");
   set_option(names::host, host_opt);
   set_option(names::user_agent, PACKAGE " " VERSION);
 }

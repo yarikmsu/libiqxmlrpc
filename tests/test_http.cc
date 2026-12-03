@@ -2288,6 +2288,14 @@ BOOST_AUTO_TEST_CASE(client_vhost_must_be_a_host)
     }
 }
 
+// Through an HTTP proxy the vhost is also put into the URI
+// ("http://a b:80/RPC2"). The error must name the vhost, not the URI.
+BOOST_AUTO_TEST_CASE(client_bad_vhost_named_before_uri)
+{
+    BOOST_CHECK_EXCEPTION(Request_header("http://a b:80/RPC2", "a b", 80), Http_header_error,
+        [](const Http_header_error& e) { return e.reason() == "invalid vhost"; });
+}
+
 // A Host value (or the target of CONNECT) is uri-host [":" port].
 BOOST_AUTO_TEST_CASE(host_and_port_check)
 {

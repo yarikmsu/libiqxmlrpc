@@ -161,8 +161,8 @@ Look into ChangeLog file for full list of changes.
       a space, CR, LF or another control byte makes execute() throw
       Client_request_error. Before, it was put into the request line as
       it was, so a URI built from untrusted input could add headers or a
-      second request. An empty URI is now sent as "/"; before, the
-      request line had two spaces ("POST  HTTP/1.0").
+      second request. On a direct connection, an empty URI is now sent as
+      "/"; before, the request line had two spaces ("POST  HTTP/1.0").
     * Through an HTTPS proxy, a target host that is not a host name, an
       IPv4 address or an IP literal in "[ ]" (for example one with a
       space, a ':' or a '/') now makes execute() throw
@@ -170,10 +170,12 @@ Look into ChangeLog file for full list of changes.
       resolves that host, so before, such a host was sent and could add a
       word to the CONNECT line or change its port
       ("CONNECT internal.example:22:443 HTTP/1.0").
-    * The client checks its vhost, and a Host X-header, in the same way:
-      a ':', '/', '@', a space, a comma or a byte from 0x80 up (a host
-      name that is not in punycode), for example, makes execute() throw
-      Client_request_error. Through an HTTP proxy, the vhost is also put
+    * The client checks its vhost, and a Host X-header, in the same way.
+      A '/', '@', a space, a comma or a byte from 0x80 up (a host name
+      that is not in punycode), for example, makes execute() throw
+      Client_request_error, and so does a ':' in the vhost (the client
+      adds the port itself). A Host X-header may end with ':' and a port
+      ("api.example:8080"). Through an HTTP proxy, the vhost is also put
       into the absolute URI, where a vhost such as "a:22/" changed the
       port.
     * A user name with a colon, or a control character in the user name
@@ -203,13 +205,17 @@ Look into ChangeLog file for full list of changes.
       Error_response with code 400, which looked like a 400 reply of the
       server; code that caught Error_response for these errors must
       catch Client_request_error or iqxmlrpc::Exception instead. A bad
-      URI, a vhost, Host X-header or CONNECT host with a ':' or '/', a
-      Transfer-Encoding or Expect X-header, and a user name with a colon
-      were sent before, and are now refused in the same way.
-    * Request_header::set_authinfo() now throws Http_header_error for a
-      user name with a colon and for a control character in the user
-      name or password, and the Request_header constructor for a vhost
-      that is not a host name, an IPv4 address or an IP literal.
+      URI, a vhost or CONNECT host with a ':' or '/', a Host X-header
+      with a '/' or a ':' that is not followed by a port, a
+      Transfer-Encoding or Expect X-header, a user name with a colon,
+      and a control character in the user name or password were sent
+      before, and are now refused in the same way.
+    * Request_header now throws Http_header_error where it did not
+      before: set_authinfo() for a user name with a colon and for a
+      control character in the user name or password; the constructor
+      for a URI with a space or a control byte and for a vhost that is
+      not a host name, an IPv4 address or an IP literal; and
+      set_xheaders() for a Transfer-Encoding X-header.
     * The client rejects a response status code with leading zeros
       ("HTTP/1.1 0200 OK") with Malformed_packet; before, it was read as
       200. Error_response::what() now holds the whole reason phrase

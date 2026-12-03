@@ -41,7 +41,8 @@ public:
       with a space or a control byte; a vhost, Host X-header or (through
       an HTTPS proxy) target host that is not a host name, an IPv4 address
       or an IP literal; an X-header that is not a valid header; a
-      Transfer-Encoding or Expect X-header; or a user name with a colon.
+      Transfer-Encoding or Expect X-header; a user name with a colon; or a
+      control character in the user name or password.
       The connection may be opened, but no request is sent.
       \throws http::Error_response if the server replies with a status
       other than 200. A bad response may throw a subclass of it too (such
