@@ -228,6 +228,25 @@ BOOST_AUTO_TEST_CASE(string_to_double_invalid_throws)
   BOOST_CHECK_THROW(string_to_double("1.0abc"), conversion_error);
 }
 
+// A subnormal double that double_to_string writes reads back the same.
+// strtod sets ERANGE for it, but only a value that becomes 0 or infinite
+// is out of range, as for from_chars.
+BOOST_AUTO_TEST_CASE(string_to_double_subnormal_round_trip)
+{
+  const double values[] = {
+    std::numeric_limits<double>::denorm_min(), 1e-310,
+    std::numeric_limits<double>::min() / 2,
+  };
+  for (double v : values) {
+    BOOST_TEST_CONTEXT("value: " << double_to_string(v)) {
+      BOOST_CHECK_EQUAL(string_to_double(double_to_string(v)), v);
+    }
+  }
+  BOOST_CHECK_THROW(string_to_double("1e-400"), conversion_error);
+  BOOST_CHECK_THROW(string_to_double("1e400"), conversion_error);
+  BOOST_CHECK_THROW(string_to_double("-1e400"), conversion_error);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 // XML-RPC doubles use '.' (and the peer may be in any locale), so a

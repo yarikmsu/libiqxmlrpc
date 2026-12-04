@@ -229,7 +229,11 @@ Look into ChangeLog file for full list of changes.
       <double>1,5</double>, which other XML-RPC peers reject. On macOS
       and with GCC before 11 (such as on RHEL 8), they also read
       <double>1.5</double> as an error. The text in the C locale is the
-      same as before.
+      same as before. With other C libraries than glibc, macOS, FreeBSD
+      and Windows (such as musl), doubles still follow LC_NUMERIC.
+    * On macOS and with GCC before 11, a subnormal double (such as
+      4.9406564584124654e-324, which the library writes itself) is no
+      longer read as an error.
     * The Date header of the server now always has English day and month
       names, as RFC 9110 requires. Before, it followed the locale set with
       setlocale() ("Do, 03 Dez 2026" in German), and where the names were
