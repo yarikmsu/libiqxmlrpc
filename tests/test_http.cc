@@ -1,12 +1,14 @@
 #define BOOST_TEST_MODULE http_test
 #include <atomic>
 #include <cctype>
-#include <clocale>
-#include <cstdio>
-#include <ctime>
 #include <chrono>
+#include <clocale>
+#include <ctime>
 #include <initializer_list>
+#include <iomanip>
+#include <locale>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -2537,17 +2539,19 @@ BOOST_AUTO_TEST_CASE(date_header_ignores_locale)
 
   // A name too long for the buffer made the server send the date it had
   // kept from an earlier second, so check the time as well as the form.
+  // The expected text comes from put_time in the classic locale, not from
+  // a copy of the server's format.
   auto english_date = [](std::time_t t) {
-    static const char* const days[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
-    static const char* const months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
-                                         "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
     std::tm gmt{};
+#ifdef _WIN32
+    gmtime_s(&gmt, &t);
+#else
     gmtime_r(&t, &gmt);
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%s, %02d %s %04d %02d:%02d:%02d GMT",
-                  days[gmt.tm_wday], gmt.tm_mday, months[gmt.tm_mon],
-                  gmt.tm_year + 1900, gmt.tm_hour, gmt.tm_min, gmt.tm_sec);
-    return std::string(buf);
+#endif
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << std::put_time(&gmt, "%a, %d %b %Y %H:%M:%S GMT");
+    return out.str();
   };
   BOOST_CHECK_MESSAGE(date == english_date(before) || date == english_date(after),
                       "Date: " << date << ", expected: " << english_date(before));
