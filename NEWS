@@ -223,6 +223,13 @@ Look into ChangeLog file for full list of changes.
       "Expect: 100-CONTINUE" with 417, and XHeaders did not find "X-ID"
       as "x-id". On macOS, a UTF-8 locale took the byte 0xA0 for a space
       and cut it from the ends of the phrase.
+    * Doubles no longer depend on the process locale either. In a program
+      that called setlocale() with a locale whose decimal point is a
+      comma (de_DE, fr_FR, ...), the client and server sent
+      <double>1,5</double>, which other XML-RPC peers reject. On macOS
+      and with GCC before 11 (such as on RHEL 8), they also read
+      <double>1.5</double> as an error. The text in the C locale is the
+      same as before.
 
   Compatibility notes:
     * The client rejects a status line whose version is not exactly

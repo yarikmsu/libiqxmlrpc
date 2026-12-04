@@ -14,6 +14,7 @@
 #include "libiqxmlrpc/http_host.h"
 #include "libiqxmlrpc/client_opts.h"
 #include "libiqxmlrpc/value.h"
+#include "test_locale.h"
 
 using namespace boost::unit_test;
 using namespace iqxmlrpc;
@@ -2429,31 +2430,7 @@ BOOST_AUTO_TEST_SUITE_END()
 // the quirk it needs, and passes without checks when there is none.
 namespace {
 
-class Quirk_locale {
-public:
-  Quirk_locale(std::initializer_list<const char*> names, bool (*quirk)()):
-    old_(std::setlocale(LC_ALL, nullptr))
-  {
-    for (const char* name : names) {
-      if (std::setlocale(LC_ALL, name) && quirk()) {
-        active_ = true;
-        return;
-      }
-    }
-    std::setlocale(LC_ALL, old_.c_str());
-  }
-
-  ~Quirk_locale() { std::setlocale(LC_ALL, old_.c_str()); }
-
-  Quirk_locale(const Quirk_locale&) = delete;
-  Quirk_locale& operator=(const Quirk_locale&) = delete;
-
-  bool active() const { return active_; }
-
-private:
-  std::string old_;
-  bool active_ = false;
-};
+using iqxmlrpc_test::Quirk_locale;
 
 // glibc: tolower('I') is 0xFD in tr_TR.ISO-8859-9 and 'I' in tr_TR.UTF-8.
 bool tolower_is_not_ascii() { return std::tolower('I') != 'i'; }

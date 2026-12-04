@@ -5,6 +5,9 @@
 #include <boost/test/unit_test.hpp>
 
 #include "libiqxmlrpc/num_conv.h"
+#include "test_locale.h"
+
+#include <clocale>
 
 #include <limits>
 #include <string>
@@ -223,6 +226,45 @@ BOOST_AUTO_TEST_CASE(string_to_double_invalid_throws)
   BOOST_CHECK_THROW(string_to_double("abc"), conversion_error);
   BOOST_CHECK_THROW(string_to_double("1.2.3"), conversion_error);
   BOOST_CHECK_THROW(string_to_double("1.0abc"), conversion_error);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// XML-RPC doubles use '.' (and the peer may be in any locale), so a
+// program that calls setlocale() must not change them. In de_DE or fr_FR,
+// printf writes "1,5" and strtod stops at the '.' of "1.5".
+namespace {
+
+bool decimal_point_is_not_dot()
+{
+  const char* point = std::localeconv()->decimal_point;
+  return point && std::string(point) != ".";
+}
+
+} // anonymous namespace
+
+BOOST_AUTO_TEST_SUITE(locale_independent_doubles)
+
+BOOST_AUTO_TEST_CASE(doubles_ignore_decimal_comma_locale)
+{
+  iqxmlrpc_test::Quirk_locale loc({"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8",
+                                   "fr_FR.utf8", "de_DE.ISO8859-1", "de_DE"},
+                                  decimal_point_is_not_dot);
+  if (!loc.active()) {
+    BOOST_TEST_MESSAGE("no locale with a decimal comma, doubles not checked");
+    return;
+  }
+
+  BOOST_CHECK_EQUAL(double_to_string(1.5), "1.5");
+  BOOST_CHECK_EQUAL(double_to_string(-0.25), "-0.25");
+  BOOST_CHECK_EQUAL(double_to_string(1.5e-300), "1.5000000000000001e-300");
+
+  BOOST_CHECK_EQUAL(string_to_double("1.5"), 1.5);
+  BOOST_CHECK_EQUAL(string_to_double("-2.5e3"), -2500.0);
+  BOOST_CHECK_THROW(string_to_double("1,5"), conversion_error);
+
+  // The locale of the program is left as it was.
+  BOOST_CHECK(decimal_point_is_not_dot());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
