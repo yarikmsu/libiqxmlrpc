@@ -1,6 +1,10 @@
 #define BOOST_TEST_MODULE http_test
 #include <atomic>
+#include <cctype>
+#include <clocale>
+#include <initializer_list>
 #include <memory>
+#include <string>
 #include <thread>
 #include <vector>
 #include <boost/test/test_tools.hpp>
@@ -2416,6 +2420,103 @@ BOOST_AUTO_TEST_CASE(transfer_encoding_xheader_throws)
     xheaders["Transfer-Encoding"] = "chunked";
     BOOST_CHECK_THROW(header.set_xheaders(xheaders), Http_header_error);
     BOOST_CHECK(header.dump().find("transfer-encoding") == std::string::npos);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// HTTP is ASCII: a program that calls setlocale() must not change how
+// headers are read. Each test sets the first installed locale that shows
+// the quirk it needs, and passes without checks when there is none.
+namespace {
+
+class Quirk_locale {
+public:
+  Quirk_locale(std::initializer_list<const char*> names, bool (*quirk)()):
+    old_(std::setlocale(LC_ALL, nullptr))
+  {
+    for (const char* name : names) {
+      if (std::setlocale(LC_ALL, name) && quirk()) {
+        active_ = true;
+        return;
+      }
+    }
+    std::setlocale(LC_ALL, old_.c_str());
+  }
+
+  ~Quirk_locale() { std::setlocale(LC_ALL, old_.c_str()); }
+
+  Quirk_locale(const Quirk_locale&) = delete;
+  Quirk_locale& operator=(const Quirk_locale&) = delete;
+
+  bool active() const { return active_; }
+
+private:
+  std::string old_;
+  bool active_ = false;
+};
+
+// glibc: tolower('I') is 0xFD in tr_TR.ISO-8859-9 and 'I' in tr_TR.UTF-8.
+bool tolower_is_not_ascii() { return std::tolower('I') != 'i'; }
+
+// macOS: isspace(0xA0) is true in UTF-8 locales.
+bool nbsp_is_space() { return std::isspace(0xA0) != 0; }
+
+} // anonymous namespace
+
+BOOST_AUTO_TEST_SUITE(locale_independent_parsing)
+
+BOOST_AUTO_TEST_CASE(case_folding_ignores_locale)
+{
+  Quirk_locale loc({"tr_TR.ISO-8859-9", "tr_TR.ISO8859-9", "tr_TR.iso88599",
+                    "tr_TR.UTF-8", "tr_TR.utf8"}, tolower_is_not_ascii);
+  if (!loc.active()) {
+    BOOST_TEST_MESSAGE("no Turkish locale installed, case folding not checked");
+    return;
+  }
+
+  // "user:pw" in base64; the scheme is case-insensitive (RFC 7617).
+  Request_header auth(HTTP_CHECK_WEAK,
+    "POST /RPC2 HTTP/1.1\r\nhost: localhost\r\ncontent-length: 0\r\n"
+    "authorization: BASIC dXNlcjpwdw==");
+  std::string user, password;
+  auth.get_authinfo(user, password);
+  BOOST_CHECK_EQUAL(user, "user");
+  BOOST_CHECK_EQUAL(password, "pw");
+
+  Request_header expect(HTTP_CHECK_WEAK,
+    "POST /RPC2 HTTP/1.1\r\nhost: localhost\r\ncontent-length: 4\r\n"
+    "expect: 100-CONTINUE");
+  BOOST_CHECK(expect.expect_continue());
+
+  XHeaders xheaders;
+  xheaders["X-ID"] = "1";
+  BOOST_CHECK(xheaders.find("x-id") != xheaders.end());
+  BOOST_CHECK_EQUAL(xheaders.begin()->first, "x-id");
+}
+
+BOOST_AUTO_TEST_CASE(line_split_ignores_locale)
+{
+  Quirk_locale loc({"C.UTF-8", "en_US.UTF-8", "C.utf8", "en_US.utf8"},
+                   nbsp_is_space);
+  if (!loc.active()) {
+    BOOST_TEST_MESSAGE("no locale with a non-ASCII space, line split not checked");
+    return;
+  }
+
+  // In the C locale 0xA0 is not a space, so it stays part of the reason
+  // phrase; the split trims only ASCII whitespace from its ends.
+  Response_header response(HTTP_CHECK_WEAK,
+    "HTTP/1.1 404 \xa0Not Found\xa0\r\ncontent-length: 0");
+  BOOST_CHECK_EQUAL(response.phrase(), "\xa0Not Found\xa0");
+
+  BOOST_CHECK_THROW(Response_header(HTTP_CHECK_WEAK, "HTTP/1.1 200\xa0OK"),
+                    Malformed_packet);
+  BOOST_CHECK_THROW(Response_header(HTTP_CHECK_WEAK, "HTTP/1.1\xa0" "200 OK"),
+                    Malformed_packet);
+
+  Request_header request(HTTP_CHECK_WEAK,
+    "POST /a\xa0" "b HTTP/1.1\r\nhost: localhost\r\ncontent-length: 0");
+  BOOST_CHECK_EQUAL(request.uri(), "/a\xa0" "b");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -214,6 +214,15 @@ Look into ChangeLog file for full list of changes.
       client's own headers (Host, Authorization, User-Agent) still
       replace them; Content-Length, Content-Type and Connection are still
       overwritten.
+    * HTTP parsing no longer depends on the process locale. The
+      Authorization scheme, the Expect value and X-header names are now
+      lowercased as ASCII, and the reason phrase of a response is trimmed
+      of ASCII whitespace only. Before, in a program that called
+      setlocale() with a Turkish locale, where tolower('I') is not 'i',
+      the server answered "Authorization: BASIC ..." with 401 and
+      "Expect: 100-CONTINUE" with 417, and XHeaders did not find "X-ID"
+      as "x-id". On macOS, a UTF-8 locale took the byte 0xA0 for a space
+      and cut it from the ends of the phrase.
 
   Compatibility notes:
     * The client rejects a status line whose version is not exactly

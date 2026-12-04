@@ -5,16 +5,18 @@
 #include "xheaders.h"
 
 #include <algorithm>
-#include <cctype>
 
 namespace iqxmlrpc
 {
 
 namespace {
 
+// ASCII only: std::tolower follows the locale, and in a Turkish one "X-ID"
+// would not become "x-id", so find("x-id") would miss it.
 inline void to_lower_inplace(std::string& s) {
-  std::transform(s.begin(), s.end(), s.begin(),
-    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  std::transform(s.begin(), s.end(), s.begin(), [](char c) {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c | 0x20) : c;
+  });
 }
 
 } // anonymous namespace
