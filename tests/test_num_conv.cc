@@ -229,8 +229,8 @@ BOOST_AUTO_TEST_CASE(string_to_double_invalid_throws)
 }
 
 // A subnormal double that double_to_string writes reads back the same.
-// strtod sets ERANGE for it, but only a value that becomes 0 or infinite
-// is out of range, as for from_chars.
+// strtod sets ERANGE for it, and libstdc++ before GCC 12 rejects it in
+// from_chars, but it is not out of range.
 BOOST_AUTO_TEST_CASE(string_to_double_subnormal_round_trip)
 {
   const double values[] = {

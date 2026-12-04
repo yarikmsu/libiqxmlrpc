@@ -18,7 +18,10 @@
 #include <system_error>
 #include <type_traits>
 
-#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
+// libstdc++ before GCC 12 has from_chars for double, but it rejects every
+// subnormal value as out of range, so it is not used there.
+#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L && \
+    !(defined(_GLIBCXX_RELEASE) && _GLIBCXX_RELEASE < 12)
 #define IQXMLRPC_HAS_FLOAT_CHARCONV 1
 #elif defined(_WIN32) || defined(__GLIBC__)
 #include <locale.h>
@@ -49,10 +52,11 @@ namespace detail {
 
 // XML-RPC doubles use '.', but printf and strtod follow LC_NUMERIC: after
 // setlocale(LC_ALL, "de_DE.UTF-8") they write and expect "1,5". Where
-// std::to_chars and std::from_chars for double are missing (GCC 8, Apple
-// libc++), the C locale is given to the *_l functions instead. Other C
-// libraries (musl, NetBSD, OpenBSD) may lack them, so there the plain
-// functions are still used, and a program must keep LC_NUMERIC as "C".
+// std::to_chars and std::from_chars for double are missing or not used
+// (GCC before 12, Apple libc++), the C locale is given to the *_l
+// functions instead. Other C libraries (NetBSD, OpenBSD) may lack them,
+// so there the plain functions are still used, and a program must keep
+// LC_NUMERIC as "C".
 #if defined(_WIN32)
 inline _locale_t c_locale() {
   static const _locale_t loc = _create_locale(LC_ALL, "C");
