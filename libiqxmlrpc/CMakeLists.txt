@@ -54,6 +54,7 @@ set(PUBLIC_HEADERS
   lock.h
   method.h
   net_except.h
+  parse_depth.h
   reactor.h
   reactor_interrupter.h
   request.h

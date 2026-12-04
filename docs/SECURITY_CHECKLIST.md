@@ -3,7 +3,7 @@
 OWASP-based security checklist for libiqxmlrpc code reviews.
 
 ## XML/Parsing
-- [ ] Depth limit enforced (MAX_PARSE_DEPTH = 32)
+- [ ] Depth limit enforced (default DEFAULT_MAX_PARSE_DEPTH = 32; `set_max_parse_depth()` allows 1 to 256)
 - [ ] Entity expansion disabled (XXE prevention)
 - [ ] Size limits before allocation
 

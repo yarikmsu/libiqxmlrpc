@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <libxml/xmlreader.h>
 #include <libxml/xmlIO.h>
 #include "parser2.h"
@@ -78,8 +79,8 @@ BuilderBase::visit_element(const std::string& tag)
   if (xml_depth < 0) {
     throw Parse_error("Failed to get XML depth (parser error)");
   }
-  if (xml_depth > MAX_PARSE_DEPTH) {
-    throw Parse_depth_error(xml_depth, MAX_PARSE_DEPTH);
+  if (xml_depth > parser_.max_depth()) {
+    throw Parse_depth_error(xml_depth, parser_.max_depth());
   }
 
   do_visit_element(tag);
@@ -301,9 +302,24 @@ public:
   int element_count;
 };
 
-Parser::Parser(const std::string& buf):
-  impl_(new Parser::Impl(buf))
+void
+check_max_parse_depth(int max_depth)
 {
+  if (max_depth < 1 || max_depth > MAX_PARSE_DEPTH_LIMIT) {
+    throw std::invalid_argument(
+      "maximum XML parse depth must be from 1 to " +
+      std::to_string(MAX_PARSE_DEPTH_LIMIT) + ", got " +
+      std::to_string(max_depth));
+  }
+}
+
+Parser::Parser(const std::string& buf, int max_depth):
+  impl_(),
+  max_depth_(max_depth)
+{
+  // Check first, so a bad limit does not cost a libxml2 reader.
+  check_max_parse_depth(max_depth);
+  impl_ = std::make_shared<Parser::Impl>(buf);
 }
 
 void

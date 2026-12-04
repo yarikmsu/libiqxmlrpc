@@ -160,6 +160,16 @@ size_t Client_base::get_max_response_sz() const
   return impl_->opts.max_response_sz();
 }
 
+void Client_base::set_max_parse_depth( int depth )
+{
+  impl_->opts.set_max_parse_depth(depth);
+}
+
+int Client_base::get_max_parse_depth() const
+{
+  return impl_->opts.max_parse_depth();
+}
+
 const std::string& Client_base::expected_hostname() const
 {
   return impl_->expected_hostname;

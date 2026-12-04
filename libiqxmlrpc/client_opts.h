@@ -6,6 +6,7 @@
 
 #include <string>
 #include "inet_addr.h"
+#include "parse_depth.h"
 #include "xheaders.h"
 
 namespace iqxmlrpc {
@@ -26,7 +27,8 @@ public:
     auth_user_(),
     auth_passwd_(),
     xheaders_(),
-    max_response_sz_(0)
+    max_response_sz_(0),
+    max_parse_depth_(DEFAULT_MAX_PARSE_DEPTH)
   {
   }
 
@@ -69,6 +71,16 @@ public:
 
   void set_max_response_sz( size_t sz ) { max_response_sz_ = sz; }
 
+  int max_parse_depth() const { return max_parse_depth_; }
+
+  //! Throws std::invalid_argument for a depth that
+  //! check_max_parse_depth() rejects.
+  void set_max_parse_depth( int depth )
+  {
+    check_max_parse_depth(depth);
+    max_parse_depth_ = depth;
+  }
+
 private:
   iqnet::Inet_addr addr_;
   std::string      uri_;
@@ -84,6 +96,7 @@ private:
   XHeaders         xheaders_;
 
   size_t           max_response_sz_;
+  int              max_parse_depth_;
 };
 
 } // namespace iqxmlrpc

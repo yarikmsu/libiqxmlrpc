@@ -14,7 +14,13 @@ namespace iqxmlrpc {
 Request*
 parse_request( const std::string& request_string )
 {
-  Parser parser(request_string);
+  return parse_request(request_string, DEFAULT_MAX_PARSE_DEPTH);
+}
+
+Request*
+parse_request( const std::string& request_string, int max_depth )
+{
+  Parser parser(request_string, max_depth);
   RequestBuilder builder(parser);
   builder.build();
   return builder.get();

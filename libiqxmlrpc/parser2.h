@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "parse_depth.h"
 
 namespace iqxmlrpc {
 
@@ -14,9 +15,8 @@ class Parser;
 
 class BuilderBase {
 public:
-  //! Maximum allowed XML nesting depth (DoS protection).
-  //! XML-RPC typically needs ~10 levels; 32 is generous for legitimate use.
-  static constexpr int MAX_PARSE_DEPTH = 32;
+  //! Default maximum XML nesting depth; see parse_depth.h.
+  static constexpr int MAX_PARSE_DEPTH = DEFAULT_MAX_PARSE_DEPTH;
 
   //! Maximum allowed XML element count (DoS protection).
   //! Prevents "wide" XML attacks with excessive elements.
@@ -97,7 +97,11 @@ protected:
 
 class Parser {
 public:
-  explicit Parser(const std::string& buf);
+  //! \param max_depth Maximum XML nesting depth; the root element is at
+  //! depth 0. Deeper input throws Parse_depth_error. Must pass
+  //! check_max_parse_depth().
+  explicit Parser(const std::string& buf,
+                  int max_depth = DEFAULT_MAX_PARSE_DEPTH);
 
   void
   parse(BuilderBase& builder);
@@ -120,9 +124,13 @@ public:
   int
   increment_element_count();
 
+  int
+  max_depth() const { return max_depth_; }
+
 private:
   class Impl;
   std::shared_ptr<Impl> impl_;
+  int max_depth_;
 };
 
 class StateMachine {

@@ -3,12 +3,15 @@
 //
 //  Integration tests: Client operations
 
+#include <stdexcept>
+
 #include <boost/test/unit_test.hpp>
 
 #include "libiqxmlrpc/libiqxmlrpc.h"
 #include "libiqxmlrpc/http_server.h"
 #include "libiqxmlrpc/http_client.h"
 #include "libiqxmlrpc/http_errors.h"
+#include "libiqxmlrpc/parse_depth.h"
 
 #include "methods.h"
 #include "test_common.h"
@@ -19,6 +22,7 @@ using namespace iqxmlrpc_test;
 
 // Port allocation per test suite (each test gets a unique port):
 //   client_tests:                       50-53
+//   parse_depth_tests:                  54-55
 //   client_response_size_limit_tests:   60-69
 
 //=============================================================================
@@ -269,6 +273,77 @@ BOOST_FIXTURE_TEST_CASE(set_keepalive_false_clears_cached_connection, Integratio
   Response r2 = client->execute("echo", Value("second"));
   BOOST_CHECK(!r2.is_fault());
   BOOST_CHECK_EQUAL(r2.value().get_string(), "second");
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+//=============================================================================
+// XML Parse Depth Tests
+//=============================================================================
+BOOST_AUTO_TEST_SUITE(parse_depth_tests)
+
+namespace {
+
+// An int inside n nested arrays. In a request or a response the int is at
+// XML depth 4 + 3n, so 12 levels give 40: over the default of 32.
+Value nested_arrays(int levels)
+{
+  Value v(42);
+  for (int i = 0; i < levels; ++i) {
+    Array a;
+    a.push_back(v);
+    v = Value(a);
+  }
+  return v;
+}
+
+int nesting_levels(const Value& v)
+{
+  int levels = 0;
+  const Value* p = &v;
+  while (p->is_array()) {
+    p = &(*p)[0];
+    ++levels;
+  }
+  return levels;
+}
+
+} // anonymous namespace
+
+BOOST_FIXTURE_TEST_CASE(server_rejects_deep_request_by_default, IntegrationFixture)
+{
+  start_server(1, 54);
+  auto client = create_client();
+
+  BOOST_CHECK_EQUAL(server().get_max_parse_depth(), DEFAULT_MAX_PARSE_DEPTH);
+  Response r = client->execute("echo", nested_arrays(12));
+  BOOST_CHECK(r.is_fault());
+  BOOST_CHECK_EQUAL(r.fault_code(), -32700);
+
+  // A value out of range throws and keeps the old one.
+  BOOST_CHECK_THROW(server().set_max_parse_depth(0), std::invalid_argument);
+  BOOST_CHECK_THROW(server().set_max_parse_depth(MAX_PARSE_DEPTH_LIMIT + 1),
+                    std::invalid_argument);
+  BOOST_CHECK_EQUAL(server().get_max_parse_depth(), DEFAULT_MAX_PARSE_DEPTH);
+}
+
+BOOST_FIXTURE_TEST_CASE(configured_depth_on_server_and_client, IntegrationFixture)
+{
+  start_server(1, 55);
+  server().set_max_parse_depth(64);
+  BOOST_CHECK_EQUAL(server().get_max_parse_depth(), 64);
+  auto client = create_client();
+
+  // The server now accepts the request, but the client still rejects
+  // the equally deep response.
+  BOOST_CHECK_EQUAL(client->get_max_parse_depth(), DEFAULT_MAX_PARSE_DEPTH);
+  BOOST_CHECK_THROW(client->execute("echo", nested_arrays(12)), Parse_depth_error);
+
+  client->set_max_parse_depth(64);
+  BOOST_CHECK_EQUAL(client->get_max_parse_depth(), 64);
+  Response r = client->execute("echo", nested_arrays(12));
+  BOOST_REQUIRE(!r.is_fault());
+  BOOST_CHECK_EQUAL(nesting_levels(r.value()), 12);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

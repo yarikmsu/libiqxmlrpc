@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "parse_depth.h"
 #include "value.h"
 
 namespace iqxmlrpc {
@@ -16,6 +17,10 @@ typedef std::vector<Value> Param_list;
 
 //! Build request object from XML-formed string.
 LIBIQXMLRPC_API  Request* parse_request( const std::string& );
+
+//! Build request object from XML-formed string, with a maximum XML nesting
+//! depth other than DEFAULT_MAX_PARSE_DEPTH (see parse_depth.h).
+LIBIQXMLRPC_API  Request* parse_request( const std::string&, int max_depth );
 
 //! Dump Request to XML.
 LIBIQXMLRPC_API std::string dump_request( const Request& );

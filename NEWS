@@ -243,7 +243,22 @@ Look into ChangeLog file for full list of changes.
       buffer, so the server sent a date kept from an earlier second or
       "Thu, 01 Jan 1970 00:00:00 GMT".
 
+  New Features:
+    * The maximum XML nesting depth can now be set: with
+      Server::set_max_parse_depth() for requests and
+      Client_base::set_max_parse_depth() for responses, and with a new
+      second argument of parse_request() and parse_response(). The default
+      stays 32 (DEFAULT_MAX_PARSE_DEPTH in the new header parse_depth.h),
+      which allows 9 nested arrays or structs in a message: the root
+      element is at depth 0, and each array or struct level adds 3. A
+      value from 1 to 256 (MAX_PARSE_DEPTH_LIMIT) is accepted; any other
+      value throws std::invalid_argument. Before, a program that needed
+      deeper messages had to change MAX_PARSE_DEPTH in the source.
+
   Compatibility notes:
+    * parse_request() and parse_response() now have a second overload, so
+      code that takes their address (&iqxmlrpc::parse_response) must cast
+      it to the one-argument type.
     * The client rejects a status line whose version is not exactly
       "HTTP/1.<digit>" followed by one space and the code ("http/1.1",
       "HTTP/2.0", " HTTP/1.1 200 OK", "HTTP/1.1  200 OK") with

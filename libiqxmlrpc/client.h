@@ -6,6 +6,7 @@
 #define IQXMLRPC_CLIENT_H
 
 #include "connector.h"
+#include "parse_depth.h"
 #include "request.h"
 #include "response.h"
 
@@ -113,6 +114,19 @@ public:
   //! Get the maximum response size the client will accept.
   /*! \return Maximum response size in bytes. 0 means unlimited. */
   size_t get_max_response_sz() const;
+
+  //! Set the maximum XML nesting depth of a response.
+  /*! The root element <methodResponse> is at depth 0, and each array or
+      struct level adds 3. A deeper response makes execute() throw
+      Parse_depth_error, and a keep-alive connection is closed.
+      \param depth Default DEFAULT_MAX_PARSE_DEPTH (32).
+      \throws std::invalid_argument unless
+      1 <= depth <= MAX_PARSE_DEPTH_LIMIT (256); see parse_depth.h.
+  */
+  void set_max_parse_depth(int depth);
+
+  //! Get the maximum XML nesting depth of a response.
+  int get_max_parse_depth() const;
 
 protected:
   int timeout() const;
