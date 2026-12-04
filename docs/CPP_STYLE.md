@@ -10,14 +10,18 @@ Project-specific C++ patterns for libiqxmlrpc development.
 |--------------|-------------|-----|
 | `boost::lexical_cast` | `num_conv::to_string/from_string` | 8-12x faster |
 | `dynamic_cast` for type checks | `value->type_tag()` | 10x faster |
-| `std::locale` construction | `strftime` directly | 3-4x faster |
+| `std::locale` construction | Fixed name tables + `snprintf` | 3-4x faster |
 | `substr()` for parsing | `std::string_view` | Avoids allocation |
 
 **Prefer:**
 - `std::to_string()` for integers (highly optimized in modern libc++)
 - `std::from_chars()` for parsing (no locale overhead)
 - `ValueTypeTag` enum comparison for type checks
-- Stack buffers with `snprintf`/`strftime` for formatting
+- Stack buffers with `snprintf` for formatting
+- Wire formats that do not depend on the global locale: a program may call
+  `setlocale()`. Use fixed English name tables for dates (not `%a`/`%b`)
+  and `num_conv::double_to_string`/`string_to_double` for doubles (not
+  `%g` or `strtod`)
 
 ## Code Patterns
 

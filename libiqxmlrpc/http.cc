@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <functional>
@@ -800,7 +801,7 @@ std::string Response_header::current_date()
 {
   // Cache the formatted date string. The IMF-fixdate format (RFC 9110,
   // Section 5.6.7) has second-level resolution, so the string is identical
-  // within the same wall-clock second. We use strftime directly (not
+  // within the same wall-clock second. It is built with snprintf (not
   // boost::posix_time) to avoid expensive std::locale construction.
   static std::mutex s_mutex;
   static bool s_cache_valid{false};
@@ -835,16 +836,27 @@ std::string Response_header::current_date()
     return fallback();
   }
 
-  // "Fri, 10 Jan 2026 12:30:45 GMT" = 29 chars + null (4-digit year).
-  // 5+ digit years exceed the buffer; strftime returns 0, hitting fallback.
-  char buf[30];
-  size_t len = std::strftime(buf, sizeof(buf), "%a, %d %b %Y %H:%M:%S GMT", &gmt);
-
-  if (len == 0) {
+  // The names are English in every locale (RFC 9110, 5.6.7): strftime's
+  // %a and %b follow LC_TIME, which a program may set with setlocale().
+  static const char* const days[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+  static const char* const months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                       "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+  if (gmt.tm_wday < 0 || gmt.tm_wday > 6 || gmt.tm_mon < 0 || gmt.tm_mon > 11) {
     return fallback();
   }
 
-  s_cached_date.assign(buf, len);
+  // "Fri, 10 Jan 2026 12:30:45 GMT" = 29 chars + null (4-digit year).
+  // A 5+ digit year does not fit, and the fallback is used.
+  char buf[30];
+  int len = std::snprintf(buf, sizeof(buf), "%s, %02d %s %04d %02d:%02d:%02d GMT",
+                          days[gmt.tm_wday], gmt.tm_mday, months[gmt.tm_mon],
+                          gmt.tm_year + 1900, gmt.tm_hour, gmt.tm_min, gmt.tm_sec);
+
+  if (len <= 0 || len >= static_cast<int>(sizeof(buf))) {
+    return fallback();
+  }
+
+  s_cached_date.assign(buf, static_cast<size_t>(len));
   s_cached_time = now;
   s_cache_valid = true;
   return s_cached_date;

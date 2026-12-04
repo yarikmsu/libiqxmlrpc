@@ -1,9 +1,14 @@
 #define BOOST_TEST_MODULE http_test
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <clocale>
+#include <ctime>
 #include <initializer_list>
+#include <iomanip>
+#include <locale>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -14,6 +19,7 @@
 #include "libiqxmlrpc/http_host.h"
 #include "libiqxmlrpc/client_opts.h"
 #include "libiqxmlrpc/value.h"
+#include "test_locale.h"
 
 using namespace boost::unit_test;
 using namespace iqxmlrpc;
@@ -2429,37 +2435,24 @@ BOOST_AUTO_TEST_SUITE_END()
 // the quirk it needs, and passes without checks when there is none.
 namespace {
 
-class Quirk_locale {
-public:
-  Quirk_locale(std::initializer_list<const char*> names, bool (*quirk)()):
-    old_(std::setlocale(LC_ALL, nullptr))
-  {
-    for (const char* name : names) {
-      if (std::setlocale(LC_ALL, name) && quirk()) {
-        active_ = true;
-        return;
-      }
-    }
-    std::setlocale(LC_ALL, old_.c_str());
-  }
-
-  ~Quirk_locale() { std::setlocale(LC_ALL, old_.c_str()); }
-
-  Quirk_locale(const Quirk_locale&) = delete;
-  Quirk_locale& operator=(const Quirk_locale&) = delete;
-
-  bool active() const { return active_; }
-
-private:
-  std::string old_;
-  bool active_ = false;
-};
+using iqxmlrpc_test::Quirk_locale;
 
 // glibc: tolower('I') is 0xFD in tr_TR.ISO-8859-9 and 'I' in tr_TR.UTF-8.
 bool tolower_is_not_ascii() { return std::tolower('I') != 'i'; }
 
 // macOS: isspace(0xA0) is true in UTF-8 locales.
 bool nbsp_is_space() { return std::isspace(0xA0) != 0; }
+
+// strftime("%a %b") gives other names than "Thu Jan" for 1 Jan 1970.
+bool day_month_names_not_english()
+{
+  std::tm tm{};
+  tm.tm_mday = 1;
+  tm.tm_wday = 4;
+  char buf[64];
+  const size_t len = std::strftime(buf, sizeof(buf), "%a %b", &tm);
+  return std::string(buf, len) != "Thu Jan";
+}
 
 } // anonymous namespace
 
@@ -2517,6 +2510,51 @@ BOOST_AUTO_TEST_CASE(line_split_ignores_locale)
   Request_header request(HTTP_CHECK_WEAK,
     "POST /a\xa0" "b HTTP/1.1\r\nhost: localhost\r\ncontent-length: 0");
   BOOST_CHECK_EQUAL(request.uri(), "/a\xa0" "b");
+}
+
+// The Date header is an IMF-fixdate (RFC 9110, 5.6.7) with English names:
+// "Thu, 03 Dec 2026 12:00:00 GMT". strftime("%a", "%b") follows LC_TIME.
+BOOST_AUTO_TEST_CASE(date_header_ignores_locale)
+{
+  Quirk_locale loc({"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "fr_FR.utf8",
+                    "tr_TR.UTF-8", "tr_TR.utf8", "de_DE"},
+                   day_month_names_not_english);
+  if (!loc.active()) {
+    BOOST_TEST_MESSAGE("no locale with other day names, Date not checked");
+    return;
+  }
+
+  // The date is kept for the current second: wait for the next one, so
+  // it is built in this locale.
+  const std::time_t start = std::time(nullptr);
+  while (std::time(nullptr) == start)
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+
+  const std::time_t before = std::time(nullptr);
+  const std::string dump = Response_header(200, "OK").dump();
+  const std::time_t after = std::time(nullptr);
+  const size_t pos = dump.find("date: ");
+  BOOST_REQUIRE(pos != std::string::npos);
+  const std::string date = dump.substr(pos + 6, dump.find("\r\n", pos) - pos - 6);
+
+  // A name too long for the buffer made the server send the date it had
+  // kept from an earlier second, so check the time as well as the form.
+  // The expected text comes from put_time in the classic locale, not from
+  // a copy of the server's format.
+  auto english_date = [](std::time_t t) {
+    std::tm gmt{};
+#ifdef _WIN32
+    gmtime_s(&gmt, &t);
+#else
+    gmtime_r(&t, &gmt);
+#endif
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << std::put_time(&gmt, "%a, %d %b %Y %H:%M:%S GMT");
+    return out.str();
+  };
+  BOOST_CHECK_MESSAGE(date == english_date(before) || date == english_date(after),
+                      "Date: " << date << ", expected: " << english_date(before));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
