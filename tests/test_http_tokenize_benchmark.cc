@@ -5,7 +5,6 @@
 #include "perf_utils.h"
 #include "libiqxmlrpc/num_conv.h"
 
-#include <cctype>
 #include <charconv>
 #include <cstdlib>
 #include <deque>
@@ -14,6 +13,12 @@
 #include <vector>
 
 using namespace perf;
+
+// The whitespace set of the C locale, as in http.cc: std::isspace depends on
+// the locale.
+inline bool is_c_space(char c) {
+  return c == ' ' || (c >= '\t' && c <= '\r');
+}
 
 // ============================================================================
 // Original: split_by_whitespace (allocates via substr)
@@ -26,11 +31,11 @@ void split_by_whitespace_alloc(Container& result, const std::string& s) {
   size_t len = s.size();
 
   while (start < len) {
-    while (start < len && std::isspace(static_cast<unsigned char>(s[start]))) ++start;
+    while (start < len && is_c_space(s[start])) ++start;
     if (start >= len) break;
 
     size_t end = start;
-    while (end < len && !std::isspace(static_cast<unsigned char>(s[end]))) ++end;
+    while (end < len && !is_c_space(s[end])) ++end;
 
     result.push_back(s.substr(start, end - start));  // Allocates!
     start = end;
@@ -48,11 +53,11 @@ void split_by_whitespace_sv(Container& result, std::string_view s) {
   size_t len = s.size();
 
   while (start < len) {
-    while (start < len && std::isspace(static_cast<unsigned char>(s[start]))) ++start;
+    while (start < len && is_c_space(s[start])) ++start;
     if (start >= len) break;
 
     size_t end = start;
-    while (end < len && !std::isspace(static_cast<unsigned char>(s[end]))) ++end;
+    while (end < len && !is_c_space(s[end])) ++end;
 
     result.push_back(s.substr(start, end - start));  // No allocation!
     start = end;
