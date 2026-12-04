@@ -958,6 +958,10 @@ BOOST_AUTO_TEST_CASE(response_parse_code_not_three_digits_throws)
         "HTTP/1.1 20 OK", "HTTP/1.1 2000 OK", "HTTP/1.1 +20 OK", "HTTP/1.1 -20 OK",
         "HTTP/1.1 2a0 OK", "HTTP/1.1 abc", "HTTP/1.1 0x1 OK", "HTTP/1.1 0200 OK",
         "HTTP/1.1 \xB2\xB2\xB2 OK",  // digits in some 8-bit code pages
+        // The code starts right after the one space and ends with a space
+        // or the end of the line (RFC 7230, 3.1.2).
+        "HTTP/1.1  200 OK", "HTTP/1.1 \t200 OK", "HTTP/1.1 \v200 OK",
+        "HTTP/1.1 200\tOK", "HTTP/1.1 200\vOK",
     };
     for (const char* line : bad_lines)
         BOOST_CHECK_EXCEPTION(
@@ -966,6 +970,67 @@ BOOST_AUTO_TEST_CASE(response_parse_code_not_three_digits_throws)
             [](const Malformed_packet& e) {
                 return std::string(e.what()).find("status code") != std::string::npos;
             });
+}
+
+// The status line starts with "HTTP/1." and one digit (RFC 7230, 2.6).
+// Before, any first word was taken, so "XYZ 200 OK" was a 200.
+BOOST_AUTO_TEST_CASE(response_parse_bad_version_throws)
+{
+    const char* const bad_lines[] = {
+        "XYZ 200 OK", "200 OK", "HTTP 200 OK", "HTTP/2 200 OK", "HTTP/2.0 200 OK",
+        "HTTP/1.11 200 OK", "HTTP/1. 200 OK", "http/1.1 200 OK", "HTTP/1.x 200 OK",
+        " HTTP/1.1 200 OK", "HTTP/1.1\v200 OK", "HTTP/1.1\t200 OK",
+    };
+    for (const char* line : bad_lines) {
+        BOOST_TEST_CONTEXT("status line: " << line) {
+            BOOST_CHECK_EXCEPTION(
+                Response_header(HTTP_CHECK_WEAK, std::string(line) + "\r\ncontent-length: 0"),
+                Malformed_packet, [](const Malformed_packet& e) {
+                    return std::string(e.what()).find("Bad response version") != std::string::npos;
+                });
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(response_parse_http1_versions_accepted)
+{
+    for (const char* version : {"HTTP/1.0", "HTTP/1.1", "HTTP/1.9"}) {
+        BOOST_TEST_CONTEXT("version: " << version) {
+            Response_header hdr(HTTP_CHECK_WEAK,
+                                std::string(version) + " 200 OK\r\ncontent-length: 0");
+            BOOST_CHECK_EQUAL(hdr.code(), 200);
+        }
+    }
+}
+
+// A phrase to send may come from another server (a method that lets an
+// upstream Error_response go). A control byte other than a tab becomes a
+// space, so ESC or NUL do not reach the status line: NUL would cut it.
+BOOST_AUTO_TEST_CASE(response_phrase_control_bytes_replaced)
+{
+    Response_header hdr(502, std::string("a\x1b" "b\0c\x7f" "d\te\x01", 10));
+    BOOST_CHECK_EQUAL(hdr.phrase(), "a b c d\te ");
+    const std::string head = "HTTP/1.1 502 a b c d\te \r\n";
+    BOOST_CHECK_EQUAL(hdr.dump().substr(0, head.size()), head);
+
+    // A long phrase takes the other branch of dump_head(), where a NUL was
+    // sent as it was. CR and LF become spaces too.
+    const std::string a150(150, 'A');
+    Response_header long_phrase(502, a150 + '\0' + "B\r\nX: y");
+    const std::string long_head = "HTTP/1.1 502 " + a150 + " B  X: y\r\n";
+    BOOST_CHECK_EQUAL(long_phrase.dump().substr(0, long_head.size()), long_head);
+
+    Response_header empty(500, "");
+    BOOST_CHECK_EQUAL(empty.dump().substr(0, 15), "HTTP/1.1 500 \r\n");
+}
+
+// what() of an Error_response is built from the same cleaned phrase, so
+// a log of e.what() gets no ESC or NUL either.
+BOOST_AUTO_TEST_CASE(error_response_what_uses_cleaned_phrase)
+{
+    Error_response e(std::string("a\x1b" "b\0c", 5), 502);
+    BOOST_CHECK_EQUAL(std::string(e.what()), "HTTP: a b c");
+    BOOST_CHECK_EQUAL(e.response_header()->phrase(), "a b c");
 }
 
 // Any 3 digits are a code; the client treats all but 200 as an error.

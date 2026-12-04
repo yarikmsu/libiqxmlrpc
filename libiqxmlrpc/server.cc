@@ -338,6 +338,21 @@ authenticate(const http::Packet& pkt, const Auth_Plugin_base* ap)
   return username;
 }
 
+// The reply for an Error_response, which may come from another server
+// when a method lets it go. The reply is a final error, so a code outside
+// 400-599 is sent as 500: a 1xx would be read as an interim reply, and the
+// client would wait for another one; a 2xx or 3xx would say that the call
+// worked or moved (and a 204 or 304 must not have a body).
+http::Packet* make_error_reply(const http::Error_response& e)
+{
+  const http::Response_header* h = e.response_header();
+  if (!h || h->code() < 400 || h->code() > 599)
+    return new http::Packet(http::Error_response("Internal Server Error", 500));  // NOLINT(cppcoreguidelines-slicing)
+
+  // Packet payload is sufficient here; slicing is intentional.
+  return new http::Packet(e);  // NOLINT(cppcoreguidelines-slicing)
+}
+
 } // anonymous namespace
 
 void Server::schedule_execute( std::unique_ptr<http::Packet> packet, Server_connection* conn )
@@ -370,9 +385,7 @@ void Server::schedule_execute( std::unique_ptr<http::Packet> packet, Server_conn
   {
     log_err_msg( e.what() );
     std::unique_ptr<Executor> executor_to_delete(executor);
-    // Packet payload is sufficient here; slicing is intentional.
-    auto *err_pkt = new http::Packet(e);  // NOLINT(cppcoreguidelines-slicing)
-    conn->schedule_response( err_pkt );
+    conn->schedule_response( make_error_reply(e) );
   }
   catch( const iqxmlrpc::Exception& e )
   {

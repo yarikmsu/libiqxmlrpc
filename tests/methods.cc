@@ -24,6 +24,8 @@ void register_user_methods(iqxmlrpc::Server& s)
   register_method(s, "std_exception_method", std_exception_method);
   register_method(s, "unknown_exception_method", unknown_exception_method);
   register_method(s, "library_exception_method", library_exception_method);
+  register_method(s, "relay_http_error", relay_http_error_method);
+  register_method(s, "relay_http_code", relay_http_code_method);
   register_method(s, "trace", trace_method);
   register_method(s, "sleep", sleep_method);
   register_method<Get_file>(s, "get_file");
@@ -120,6 +122,25 @@ void library_exception_method(
 {
   THREAD_SAFE_TEST_MESSAGE("library_exception_method invoked.");
   throw iqxmlrpc::Invalid_meth_params();
+}
+
+// Acts like a method that calls another server and lets its Error_response
+// go: the phrase comes from that server and may hold ESC or NUL.
+void relay_http_error_method(
+  iqxmlrpc::Method* /*m*/,
+  const iqxmlrpc::Param_list&,
+  iqxmlrpc::Value& /*retval*/ )
+{
+  throw iqxmlrpc::http::Error_response(std::string("Bad\x1b[31m gateway\0x", 18), 502);
+}
+
+// The same, with the upstream code given as the parameter.
+void relay_http_code_method(
+  iqxmlrpc::Method* /*m*/,
+  const iqxmlrpc::Param_list& args,
+  iqxmlrpc::Value& /*retval*/ )
+{
+  throw iqxmlrpc::http::Error_response("Upstream", args[0].get_int());
 }
 
 void Get_file::execute( 

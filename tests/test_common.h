@@ -76,6 +76,9 @@ protected:
   std::string server_error_message_;
   int port_;
   int base_port_;
+  // Set before start_server() by a test that needs the serial executor,
+  // also when IQXMLRPC_TEST_FORCE_THREAD_COUNT asks for more threads.
+  bool serial_only_ = false;
 
 public:
   explicit IntegrationFixture(int base_port = INTEGRATION_TEST_PORT)
@@ -103,7 +106,7 @@ public:
                           "port " << port_ << " is past the integration-test range (test_ports.h)");
     server_error_ = false;
 
-    const int tuned_threads = tuned_thread_count(numthreads);
+    const int tuned_threads = serial_only_ ? 1 : tuned_thread_count(numthreads);
     if (tuned_threads > 1) {
       exec_factory_ = std::make_unique<iqxmlrpc::Pool_executor_factory>(tuned_threads);
     } else {
