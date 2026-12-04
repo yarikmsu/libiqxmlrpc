@@ -726,9 +726,11 @@ Response_header::Response_header(Verification_level lev, const std::string& to_p
       line[8] != ' ')
     throw Malformed_packet("Bad response version");
 
-  // RFC 7230, 3.1.2: the status code is exactly 3 digits.
-  const std::string_view status = resp_line[1];
-  if (status.size() != 3 || !all_digits(status))
+  // RFC 7230, 3.1.2: the status code is exactly 3 digits, right after the
+  // space, and a space or the end of the line follows. The split above
+  // skips any whitespace, so it would take "HTTP/1.1 \v200" too.
+  const std::string_view status = std::string_view(line).substr(9, 3);
+  if (status.size() != 3 || !all_digits(status) || (line.size() > 12 && line[12] != ' '))
     throw Malformed_packet("Bad response status code");
   code_ = (status[0] - '0') * 100 + (status[1] - '0') * 10 + (status[2] - '0');
 

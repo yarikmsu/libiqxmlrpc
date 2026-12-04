@@ -339,13 +339,14 @@ authenticate(const http::Packet& pkt, const Auth_Plugin_base* ap)
 }
 
 // The reply for an Error_response, which may come from another server
-// when a method lets it go. The reply is final, so a code outside 200-599
-// (1xx would be read as an interim reply, and the client would wait for
-// another one) is sent as 500.
+// when a method lets it go. The reply is a final error, so a code outside
+// 400-599 is sent as 500: a 1xx would be read as an interim reply, and the
+// client would wait for another one; a 2xx or 3xx would say that the call
+// worked or moved (and a 204 or 304 must not have a body).
 http::Packet* make_error_reply(const http::Error_response& e)
 {
   const http::Response_header* h = e.response_header();
-  if (!h || h->code() < 200 || h->code() > 599)
+  if (!h || h->code() < 400 || h->code() > 599)
     return new http::Packet(http::Error_response("Internal Server Error", 500));  // NOLINT(cppcoreguidelines-slicing)
 
   // Packet payload is sufficient here; slicing is intentional.

@@ -25,7 +25,7 @@ void register_user_methods(iqxmlrpc::Server& s)
   register_method(s, "unknown_exception_method", unknown_exception_method);
   register_method(s, "library_exception_method", library_exception_method);
   register_method(s, "relay_http_error", relay_http_error_method);
-  register_method(s, "relay_http_101", relay_http_101_method);
+  register_method(s, "relay_http_code", relay_http_code_method);
   register_method(s, "trace", trace_method);
   register_method(s, "sleep", sleep_method);
   register_method<Get_file>(s, "get_file");
@@ -134,13 +134,13 @@ void relay_http_error_method(
   throw iqxmlrpc::http::Error_response(std::string("Bad\x1b[31m gateway\0x", 18), 502);
 }
 
-// The same, with an upstream code that is not a final status.
-void relay_http_101_method(
+// The same, with the upstream code given as the parameter.
+void relay_http_code_method(
   iqxmlrpc::Method* /*m*/,
-  const iqxmlrpc::Param_list&,
+  const iqxmlrpc::Param_list& args,
   iqxmlrpc::Value& /*retval*/ )
 {
-  throw iqxmlrpc::http::Error_response("Switching Protocols", 101);
+  throw iqxmlrpc::http::Error_response("Upstream", args[0].get_int());
 }
 
 void Get_file::execute( 

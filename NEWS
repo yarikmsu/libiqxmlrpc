@@ -158,9 +158,10 @@ Look into ChangeLog file for full list of changes.
       number ("20" gave 20), and the client threw an Error_response with
       that code.
     * The client now rejects a response whose status line does not start
-      with exactly "HTTP/1.", one digit and a space, with
-      Malformed_packet. Before, any first word was taken, so "XYZ 200 OK"
-      was read as a 200.
+      with exactly "HTTP/1.", one digit, a space and the 3-digit code,
+      followed by a space or the end of the line, with Malformed_packet.
+      Before, any first word was taken, so "XYZ 200 OK" was read as a
+      200, and so was "HTTP/1.1 \v200 OK".
     * A reason phrase to send (Response_header(code, phrase), and so
       Error_response) now has each control character other than a tab
       replaced with a space, and Error_response::what() uses that phrase.
@@ -170,10 +171,11 @@ Look into ChangeLog file for full list of changes.
       server's log (a NUL cut a short phrase, but was sent in a long
       one), and a phrase from the application with CR LF added a header
       line.
-    * In the same case, a code outside 200-599 (such as 101 from the
-      other server) is now sent as 500. Before, the server sent it as its
-      final reply, and a client or proxy took a 1xx for an interim reply
-      and waited for another one.
+    * In the same case, a code outside 400-599 (such as 101, 204 or 304
+      from the other server) is now sent as 500. Before, the server sent
+      it as its final reply: a client or proxy took a 1xx for an interim
+      reply and waited for another one, and a 2xx or 3xx said that the
+      call worked or moved.
     * The client now checks the URI before it sends a request: a URI with
       a space, CR, LF or another control byte makes execute() throw
       Client_request_error. Before, it was put into the request line as
@@ -215,8 +217,9 @@ Look into ChangeLog file for full list of changes.
 
   Compatibility notes:
     * The client rejects a status line whose version is not exactly
-      "HTTP/1.<digit>" followed by a space ("http/1.1", "HTTP/2.0",
-      " HTTP/1.1 200 OK") with Malformed_packet.
+      "HTTP/1.<digit>" followed by one space and the code ("http/1.1",
+      "HTTP/2.0", " HTTP/1.1 200 OK", "HTTP/1.1  200 OK") with
+      Malformed_packet.
     * When execute() cannot build the request, it now throws the new
       Client_request_error, an iqxmlrpc::Exception, and sends no request
       (it may still open the connection first, and a keep-alive client

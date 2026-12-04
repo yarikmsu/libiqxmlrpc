@@ -958,6 +958,10 @@ BOOST_AUTO_TEST_CASE(response_parse_code_not_three_digits_throws)
         "HTTP/1.1 20 OK", "HTTP/1.1 2000 OK", "HTTP/1.1 +20 OK", "HTTP/1.1 -20 OK",
         "HTTP/1.1 2a0 OK", "HTTP/1.1 abc", "HTTP/1.1 0x1 OK", "HTTP/1.1 0200 OK",
         "HTTP/1.1 \xB2\xB2\xB2 OK",  // digits in some 8-bit code pages
+        // The code starts right after the one space and ends with a space
+        // or the end of the line (RFC 7230, 3.1.2).
+        "HTTP/1.1  200 OK", "HTTP/1.1 \t200 OK", "HTTP/1.1 \v200 OK",
+        "HTTP/1.1 200\tOK", "HTTP/1.1 200\vOK",
     };
     for (const char* line : bad_lines)
         BOOST_CHECK_EXCEPTION(
