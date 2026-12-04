@@ -2,6 +2,9 @@
 #include <atomic>
 #include <cctype>
 #include <clocale>
+#include <cstdio>
+#include <ctime>
+#include <chrono>
 #include <initializer_list>
 #include <memory>
 #include <string>
@@ -2438,6 +2441,17 @@ bool tolower_is_not_ascii() { return std::tolower('I') != 'i'; }
 // macOS: isspace(0xA0) is true in UTF-8 locales.
 bool nbsp_is_space() { return std::isspace(0xA0) != 0; }
 
+// strftime("%a %b") gives other names than "Thu Jan" for 1 Jan 1970.
+bool day_month_names_not_english()
+{
+  std::tm tm{};
+  tm.tm_mday = 1;
+  tm.tm_wday = 4;
+  char buf[64];
+  const size_t len = std::strftime(buf, sizeof(buf), "%a %b", &tm);
+  return std::string(buf, len) != "Thu Jan";
+}
+
 } // anonymous namespace
 
 BOOST_AUTO_TEST_SUITE(locale_independent_parsing)
@@ -2494,6 +2508,49 @@ BOOST_AUTO_TEST_CASE(line_split_ignores_locale)
   Request_header request(HTTP_CHECK_WEAK,
     "POST /a\xa0" "b HTTP/1.1\r\nhost: localhost\r\ncontent-length: 0");
   BOOST_CHECK_EQUAL(request.uri(), "/a\xa0" "b");
+}
+
+// The Date header is an IMF-fixdate (RFC 9110, 5.6.7) with English names:
+// "Thu, 03 Dec 2026 12:00:00 GMT". strftime("%a", "%b") follows LC_TIME.
+BOOST_AUTO_TEST_CASE(date_header_ignores_locale)
+{
+  Quirk_locale loc({"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "fr_FR.utf8",
+                    "tr_TR.UTF-8", "tr_TR.utf8", "de_DE"},
+                   day_month_names_not_english);
+  if (!loc.active()) {
+    BOOST_TEST_MESSAGE("no locale with other day names, Date not checked");
+    return;
+  }
+
+  // The date is kept for the current second: wait for the next one, so
+  // it is built in this locale.
+  const std::time_t start = std::time(nullptr);
+  while (std::time(nullptr) == start)
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+
+  const std::time_t before = std::time(nullptr);
+  const std::string dump = Response_header(200, "OK").dump();
+  const std::time_t after = std::time(nullptr);
+  const size_t pos = dump.find("date: ");
+  BOOST_REQUIRE(pos != std::string::npos);
+  const std::string date = dump.substr(pos + 6, dump.find("\r\n", pos) - pos - 6);
+
+  // A name too long for the buffer made the server send the date it had
+  // kept from an earlier second, so check the time as well as the form.
+  auto english_date = [](std::time_t t) {
+    static const char* const days[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static const char* const months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                         "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    std::tm gmt{};
+    gmtime_r(&t, &gmt);
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%s, %02d %s %04d %02d:%02d:%02d GMT",
+                  days[gmt.tm_wday], gmt.tm_mday, months[gmt.tm_mon],
+                  gmt.tm_year + 1900, gmt.tm_hour, gmt.tm_min, gmt.tm_sec);
+    return std::string(buf);
+  };
+  BOOST_CHECK_MESSAGE(date == english_date(before) || date == english_date(after),
+                      "Date: " << date << ", expected: " << english_date(before));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
