@@ -7,6 +7,7 @@
 #include "libiqxmlrpc/num_conv.h"
 #include "test_locale.h"
 
+#include <cfenv>
 #include <clocale>
 
 #include <limits>
@@ -245,6 +246,21 @@ BOOST_AUTO_TEST_CASE(string_to_double_subnormal_round_trip)
   BOOST_CHECK_THROW(string_to_double("1e-400"), conversion_error);
   BOOST_CHECK_THROW(string_to_double("1e400"), conversion_error);
   BOOST_CHECK_THROW(string_to_double("-1e400"), conversion_error);
+}
+
+// In a directed rounding mode, strtod returns DBL_MAX, not infinity, for
+// a value too large for a double. The value is still out of range.
+BOOST_AUTO_TEST_CASE(string_to_double_overflow_in_any_rounding_mode)
+{
+  const int old_mode = std::fegetround();
+  for (int mode : {FE_TOWARDZERO, FE_DOWNWARD, FE_UPWARD}) {
+    std::fesetround(mode);
+    BOOST_TEST_CONTEXT("rounding mode: " << mode) {
+      BOOST_CHECK_THROW(string_to_double("1e400"), conversion_error);
+      BOOST_CHECK_THROW(string_to_double("-1e400"), conversion_error);
+    }
+    std::fesetround(old_mode);
+  }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

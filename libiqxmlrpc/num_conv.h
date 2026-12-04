@@ -166,10 +166,11 @@ inline double string_to_double(const std::string& str) {
   char* end = nullptr;
   errno = 0;
   double value = detail::parse_double_c(str.c_str(), &end);
-  // ERANGE also comes for a subnormal value, which from_chars accepts:
-  // only a value that became 0 or infinite is out of range.
+  // ERANGE also comes for a subnormal value, which from_chars accepts.
+  // Any other value is out of range: 0, infinity, or DBL_MAX in a
+  // directed rounding mode.
   if (end != str.c_str() + str.size() ||
-      (errno == ERANGE && (value == 0.0 || std::isinf(value)))) {
+      (errno == ERANGE && std::fpclassify(value) != FP_SUBNORMAL)) {
     throw conversion_error("strtod failed");
   }
   return value;
