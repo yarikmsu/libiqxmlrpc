@@ -7,6 +7,7 @@
 #include <boost/test/unit_test.hpp>
 #include "libiqxmlrpc/http.h"
 #include "libiqxmlrpc/http_errors.h"
+#include "libiqxmlrpc/http_host.h"
 #include "libiqxmlrpc/client_opts.h"
 #include "libiqxmlrpc/value.h"
 
@@ -2219,6 +2220,137 @@ BOOST_AUTO_TEST_CASE(valid_host_values_accepted)
             BOOST_CHECK_EQUAL(header.host(), host);
         }
     }
+}
+
+// The client puts the URI into its request line as it is. A space, CR, LF
+// or another control byte would split the line or the request, so the
+// header cannot be built.
+BOOST_AUTO_TEST_CASE(client_uri_with_space_or_control_byte_throws)
+{
+    const std::string uris[] = {
+        "/a b", "/a\tb", "/RPC2 HTTP/1.1\r\nHost: x\r\n\r\nPOST /admin", "/a\nb", "/a\rb",
+        std::string("/a\0b", 4), "/a\x7f",
+    };
+    for (const std::string& uri : uris) {
+        BOOST_TEST_CONTEXT("uri: " << uri) {
+            BOOST_CHECK_EXCEPTION(Request_header(uri, "localhost", 80), Http_header_error,
+                [](const Http_header_error& e) {
+                    return std::string(e.what()).find("invalid character in URI") !=
+                           std::string::npos;
+                });
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(client_uri_accepted)
+{
+    for (const char* uri : {"/RPC2", "/a?b=c&d=%20", "/\xc3\xa9", "http://a.example/RPC2"}) {
+        BOOST_TEST_CONTEXT("uri: " << uri) {
+            Request_header header(uri, "localhost", 80);
+            const std::string line = std::string("POST ") + uri + " HTTP/1.0\r\n";
+            BOOST_CHECK_EQUAL(header.dump().compare(0, line.size(), line), 0);
+        }
+    }
+}
+
+// An empty URI is sent as "/" (RFC 7230, 5.3.1): "POST  HTTP/1.0", with
+// two spaces, is not a valid request line.
+BOOST_AUTO_TEST_CASE(client_empty_uri_sent_as_slash)
+{
+    Request_header header("", "localhost", 80);
+    BOOST_CHECK_EQUAL(header.uri(), "/");
+    BOOST_CHECK_EQUAL(header.dump().compare(0, 17, "POST / HTTP/1.0\r\n"), 0);
+}
+
+// The vhost goes into the Host header and, through an HTTP proxy, into the
+// absolute URI ("http://<vhost>:<port>/..."). A ':' or '/' in it would
+// move the place where the port starts, so it must be a host name, an
+// IPv4 address or an IP literal in "[ ]".
+BOOST_AUTO_TEST_CASE(client_vhost_must_be_a_host)
+{
+    const std::string bad[] = {
+        "a:22", "a/b", "a@b", "a?b", "a#b", "a b", "a,b", "a|b", "a\x01",
+        "[::1", "::1", "[::1]:22", "a[b]", "a\xc3\xa9",
+    };
+    for (const std::string& vhost : bad) {
+        BOOST_TEST_CONTEXT("vhost: " << vhost) {
+            BOOST_CHECK_EXCEPTION(Request_header("/RPC2", vhost, 80), Http_header_error,
+                [](const Http_header_error& e) { return e.reason() == "invalid vhost"; });
+        }
+    }
+
+    for (const char* vhost : {"localhost", "api.example", "127.0.0.1", "[::1]",
+                              "a-b_c~d", "xn--e1afmkfd.example", ""}) {
+        BOOST_TEST_CONTEXT("vhost: " << vhost) {
+            BOOST_CHECK_EQUAL(Request_header("/RPC2", vhost, 80).host(),
+                              std::string(vhost) + ":80");
+        }
+    }
+}
+
+// Through an HTTP proxy the vhost is also put into the URI
+// ("http://a b:80/RPC2"). The error must name the vhost, not the URI.
+BOOST_AUTO_TEST_CASE(client_bad_vhost_named_before_uri)
+{
+    BOOST_CHECK_EXCEPTION(Request_header("http://a b:80/RPC2", "a b", 80), Http_header_error,
+        [](const Http_header_error& e) { return e.reason() == "invalid vhost"; });
+}
+
+// A Host value (or the target of CONNECT) is uri-host [":" port].
+BOOST_AUTO_TEST_CASE(host_and_port_check)
+{
+    for (const char* good : {"a.example", "a.example:8080", "a:", "[::1]:80", "[::1]", ":80", ""}) {
+        BOOST_TEST_CONTEXT("value: " << good) { BOOST_CHECK(is_host_and_port(good)); }
+    }
+    for (const char* bad : {"a:8x", "a:80:1", "a:-1", "[::1]x", "[]:80", "[::1", "a b:80",
+                            "a:80 ", "::1:80"}) {
+        BOOST_TEST_CONTEXT("value: " << bad) { BOOST_CHECK(!is_host_and_port(bad)); }
+    }
+}
+
+// Basic auth sends "user:password", and the server splits it at the first
+// colon (RFC 7617, 2). A user name with a colon would reach the server as
+// another user, and control bytes are not allowed in either part.
+BOOST_AUTO_TEST_CASE(client_authinfo_checked)
+{
+    struct Bad { const char* user; std::string password; const char* reason; };
+    const Bad bad[] = {
+        {"svc:admin", "pw", "colon in user name"},
+        {"u\x01", "pw", "control character in user name or password"},
+        {"u", "p\tw", "control character in user name or password"},
+        {"u", std::string("p\0w", 3), "control character in user name or password"},
+        {"u", "p\x7f", "control character in user name or password"},
+    };
+    for (const Bad& b : bad) {
+        BOOST_TEST_CONTEXT("user: " << b.user) {
+            Request_header header("/RPC2", "localhost", 80);
+            BOOST_CHECK_EXCEPTION(header.set_authinfo(b.user, b.password), Http_header_error,
+                [&b](const Http_header_error& e) { return e.reason() == b.reason; });
+            BOOST_CHECK(!header.has_authinfo());
+        }
+    }
+
+    // A colon in the password is fine: only the first one splits.
+    Request_header header("/RPC2", "localhost", 80);
+    header.set_authinfo("user", "a:b");
+    Request_header parsed(HTTP_CHECK_WEAK, header.dump());
+    std::string user;
+    std::string password;
+    parsed.get_authinfo(user, password);
+    BOOST_CHECK_EQUAL(user, "user");
+    BOOST_CHECK_EQUAL(password, "a:b");
+}
+
+// The client frames its body with Content-Length only. A Transfer-Encoding
+// X-header would be sent next to it, and a server that reads the body as
+// chunked would read another request from it.
+BOOST_AUTO_TEST_CASE(transfer_encoding_xheader_throws)
+{
+    Request_header header("/RPC2", "localhost", 80);
+    XHeaders xheaders;
+    xheaders["Transfer-Encoding"] = "chunked";
+    BOOST_CHECK_THROW(header.set_xheaders(xheaders), Http_header_error);
+    BOOST_CHECK(header.dump().find("transfer-encoding") == std::string::npos);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

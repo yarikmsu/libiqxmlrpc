@@ -6,8 +6,54 @@
 #include "client_conn.h"
 #include "client_opts.h"
 #include "http.h"
+#include "http_errors.h"
+#include "http_host.h"
 
 namespace iqxmlrpc {
+
+namespace {
+
+// The client sends its body together with the header and reads the first
+// reply as the final one, so it cannot wait for a "100 Continue".
+void reject_expect( const XHeaders& xheaders )
+{
+  if (xheaders.find("expect") != xheaders.end())
+    throw Client_request_error( "Expect is not supported" );
+}
+
+// Builds the header of a request. A URI, vhost, user name or X-header that
+// cannot be sent throws Client_request_error. http::Http_header_error is
+// not let through: it is an Error_response with code 400, and would look
+// like a reply of the server.
+std::unique_ptr<http::Request_header> make_request_header(
+  const Client_options& opts, const std::string& uri, const XHeaders& xheaders )
+{
+  using namespace http;
+
+  reject_expect( opts.xheaders() );
+  reject_expect( xheaders );
+
+  try {
+    auto req_h = std::make_unique<Request_header>(
+      uri, opts.vhost(), opts.addr().get_port() );
+
+    if (opts.has_authinfo())
+      req_h->set_authinfo( opts.auth_user(), opts.auth_passwd() );
+
+    req_h->set_xheaders( opts.xheaders() );
+    req_h->set_xheaders( xheaders );
+
+    // A Host X-header replaces the value made from the vhost.
+    if (!is_host_and_port( req_h->host() ))
+      throw Client_request_error( "invalid Host header" );
+    return req_h;
+  }
+  catch (const Http_header_error& e) {
+    throw Client_request_error( e.reason() );
+  }
+}
+
+} // anonymous namespace
 
 Client_connection::Client_connection():
   preader(),
@@ -23,19 +69,8 @@ Response Client_connection::process_session( const Request& req, const XHeaders&
 
   std::string req_xml_str( dump_request(req) );
 
-  std::unique_ptr<Request_header> req_h(
-    new Request_header(
-      decorate_uri(),
-      opts().vhost(),
-      opts().addr().get_port() ));
-
-  if (opts().has_authinfo())
-    req_h->set_authinfo( opts().auth_user(), opts().auth_passwd() );
-
-  req_h->set_xheaders( opts().xheaders() );
-  req_h->set_xheaders( xheaders );
-
-  Packet req_p( req_h.release(), req_xml_str );
+  Packet req_p(
+    make_request_header( opts(), decorate_uri(), xheaders ).release(), req_xml_str );
   req_p.set_keep_alive( opts().keep_alive() );
 
   auto res_p = do_process_session(req_p.dump());

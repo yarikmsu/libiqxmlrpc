@@ -91,6 +91,11 @@ public:
   void set_option(const std::string& name, const std::string& value);
 
   void get_xheaders(iqxmlrpc::XHeaders& xheaders) const;
+  //! Set each header as with set_option().
+  /*! \throws Http_header_error for a name or value that set_option()
+      rejects, and for Transfer-Encoding: the body is framed by
+      Content-Length only.
+  */
   void set_xheaders(const iqxmlrpc::XHeaders& xheaders);
 
   //! Return text representation of header including final CRLF.
@@ -158,6 +163,11 @@ public:
   HeaderType header_type() const override { return HeaderType::REQUEST; }
 
   Request_header( Verification_level, const std::string& to_parse );
+  //! A header to send. An empty uri is sent as "/".
+  /*! \throws Http_header_error for a uri with a space, a control byte or
+      DEL, and for a vhost that is not a host name, an IPv4 address or an
+      IP literal in "[ ]".
+  */
   Request_header( const std::string& uri, const std::string& vhost, int port );
 
   const std::string& uri() const { return uri_; }
@@ -166,6 +176,10 @@ public:
 
   bool has_authinfo() const;
   void get_authinfo(std::string& user, std::string& password) const;
+  //! Set Basic auth.
+  /*! \throws Http_header_error for a user with a colon, and for a control
+      character in the user or the password.
+  */
   void set_authinfo(const std::string& user, const std::string& password);
 
 private:

@@ -4,7 +4,10 @@
 
 #include "https_client.h"
 
+#include <string>
+
 #include "client_opts.h"
+#include "http_host.h"
 #include "num_conv.h"
 #include "reactor_impl.h"
 #include "safe_math.h"
@@ -78,6 +81,14 @@ std::unique_ptr<http::Packet> Https_proxy_client_connection::do_process_session(
 
 void Https_proxy_client_connection::setup_tunnel()
 {
+  // SECURITY: the target host goes into the CONNECT line as it is, and the
+  // proxy resolves it, not this side. A space would add a word to the line,
+  // and a ':' or '/' would move the place where the port starts, so a lax
+  // proxy may connect to another port.
+  const iqnet::Inet_addr& addr = opts().addr();
+  if (!http::is_host_and_port( addr.get_host_name() + ":" + std::to_string(addr.get_port()) ))
+    throw Client_request_error( "invalid CONNECT host" );
+
   reactor->register_handler( this, Reactor_base::OUTPUT );
 
   Proxy_request_header h(opts().addr());

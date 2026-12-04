@@ -5,6 +5,7 @@
 #include "sysinc.h"
 
 #include "http_errors.h"
+#include "http_host.h"
 #include "method.h"
 #include "safe_math.h"
 #include "version.h"
@@ -95,18 +96,6 @@ void split_by_chars_sv(Container& result, std::string_view s, const char* delims
     }
     start = end + 1;
   }
-}
-
-// A table of the bytes that are letters, digits or in extra.
-constexpr std::array<bool, 256> make_char_table(const char* extra)
-{
-  std::array<bool, 256> table{};
-  for (int c = '0'; c <= '9'; ++c) table[c] = true;
-  for (int c = 'a'; c <= 'z'; ++c) table[c] = true;
-  for (int c = 'A'; c <= 'Z'; ++c) table[c] = true;
-  for (const char* p = extra; *p; ++p)
-    table[static_cast<unsigned char>(*p)] = true;
-  return table;
 }
 
 // The characters allowed in a header name (tchar, RFC 7230, 3.2.6).
@@ -601,9 +590,22 @@ Request_header::Request_header(
   const std::string& vhost,
   int port
 ):
-  uri_(req_uri)
+  // An empty path is sent as "/" (RFC 7230, 5.3.1).
+  uri_(req_uri.empty() ? "/" : req_uri)
 {
+  // The vhost is checked first: through an HTTP proxy it is also in the
+  // URI, and the error should name it.
   std::string host_opt = vhost + ":" + std::to_string(port);
+  if (!is_host_and_port(host_opt))
+    throw Http_header_error("invalid vhost");
+
+  // SECURITY: the URI goes into the request line as it is. A space, CR, LF
+  // or another control byte would end the line or the request there, and
+  // the rest would be read as headers or as a second request.
+  if (std::any_of(uri_.begin(), uri_.end(),
+                  [](unsigned char c) { return c <= 0x20 || c == 0x7f; }))
+    throw Http_header_error("invalid character in URI");
+
   set_option(names::host, host_opt);
   set_option(names::user_agent, PACKAGE " " VERSION);
 }
@@ -636,6 +638,10 @@ void Header::get_xheaders(iqxmlrpc::XHeaders& xheaders) const
 void Header::set_xheaders(const iqxmlrpc::XHeaders& xheaders)
 {
   for (const auto& header : xheaders) {
+    // SECURITY (CWE-444): Content-Length framing only, see
+    // reject_transfer_encoding(). XHeaders keeps names in lowercase.
+    if (header.first == names::transfer_encoding)
+      validator::reject_transfer_encoding(header.second);
     set_option(header.first, header.second);
   }
 }
@@ -680,6 +686,15 @@ void Request_header::get_authinfo(std::string& user, std::string& pw) const
 
 void Request_header::set_authinfo(const std::string& u, const std::string& p)
 {
+  // SECURITY: the server splits "user:password" at the first colon
+  // (RFC 7617, 2), so a user name with a colon would reach it as another
+  // user. Neither part may hold a control character.
+  if (u.find(':') != std::string::npos)
+    throw Http_header_error("colon in user name");
+  const auto is_ctl = [](unsigned char c) { return c < 0x20 || c == 0x7f; };
+  if (std::any_of(u.begin(), u.end(), is_ctl) || std::any_of(p.begin(), p.end(), is_ctl))
+    throw Http_header_error("control character in user name or password");
+
   std::string h = u + ":" + p;
   std::unique_ptr<Binary_data> bin_authinfo( Binary_data::from_data(h) );
   set_option( names::authorization, "Basic " + bin_authinfo->get_base64() );

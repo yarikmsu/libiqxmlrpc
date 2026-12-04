@@ -6,6 +6,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include <sstream>
+#include <type_traits>
 
 #include "libiqxmlrpc/libiqxmlrpc.h"
 #include "libiqxmlrpc/http_server.h"
@@ -344,6 +345,75 @@ BOOST_FIXTURE_TEST_CASE(xheaders_propagation, IntegrationFixture)
 
   Response r = client->execute("echo", Value("test"));
   BOOST_CHECK(!r.is_fault());
+}
+
+// A request that the client cannot build (a bad URI, vhost or X-header)
+// throws Client_request_error from execute(). It is not an
+// http::Error_response, so it cannot be taken for a 400 from the server.
+static_assert(!std::is_base_of_v<http::Error_response, Client_request_error>,
+              "a client-side error must not look like a server reply");
+
+BOOST_FIXTURE_TEST_CASE(bad_request_parts_throw_client_request_error, IntegrationFixture)
+{
+  start_server(1, 133);
+  const Inet_addr addr("127.0.0.1", port_);
+
+  auto check = [](Client_base& client, const XHeaders& xheaders, const char* reason) {
+    BOOST_TEST_CONTEXT("reason: " << reason) {
+      BOOST_CHECK_EXCEPTION(client.execute("echo", Param_list(), xheaders),
+          Client_request_error, [reason](const Client_request_error& e) {
+            return std::string(e.what()) == std::string("Invalid request: ") + reason;
+          });
+    }
+  };
+
+  XHeaders bad_value;
+  bad_value["X-A"] = "a\x01" "b";
+  XHeaders chunked;
+  chunked["Transfer-Encoding"] = "chunked";
+
+  // A keep-alive client goes on working after the error.
+  Client<Http_client_connection> client(addr);
+  client.set_keep_alive(true);
+  BOOST_CHECK_EQUAL(client.execute("echo", Value("before")).value().get_string(), "before");
+  check(client, bad_value, "control character in header value");
+  check(client, chunked, "Transfer-Encoding is not supported");
+  BOOST_CHECK_EQUAL(client.execute("echo", Value("after")).value().get_string(), "after");
+
+  // The X-headers of set_xheaders() are checked in the same way.
+  Client<Http_client_connection> with_xheaders(addr);
+  with_xheaders.set_xheaders(chunked);
+  check(with_xheaders, XHeaders(), "Transfer-Encoding is not supported");
+
+  Client<Http_client_connection> bad_uri(addr, "/a b");
+  check(bad_uri, XHeaders(), "invalid character in URI");
+
+  // The vhost and a Host X-header must be a host (and port) that the
+  // server accepts; through an HTTP proxy, the vhost is also put into the
+  // absolute URI.
+  Client<Http_client_connection> bad_vhost(addr, "/RPC2", "a\x01");
+  check(bad_vhost, XHeaders(), "invalid vhost");
+  Client<Http_client_connection> vhost_with_port(addr, "/RPC2", "a:22");
+  check(vhost_with_port, XHeaders(), "invalid vhost");
+  XHeaders bad_host;
+  bad_host["Host"] = "api example";
+  check(client, bad_host, "invalid Host header");
+  XHeaders good_host;
+  good_host["Host"] = "api.example:8080";
+  BOOST_CHECK_EQUAL(
+      client.execute("echo", Param_list{Value("host")}, good_host).value().get_string(),
+      "host");
+
+  // The client sends its body at once and reads the first reply as the
+  // final one, so it cannot take a "100 Continue".
+  XHeaders expect;
+  expect["Expect"] = "100-continue";
+  check(client, expect, "Expect is not supported");
+
+  // The server splits "user:password" at the first colon.
+  Client<Http_client_connection> colon_user(addr);
+  colon_user.set_authinfo("svc:admin", "pw");
+  check(colon_user, XHeaders(), "colon in user name");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
