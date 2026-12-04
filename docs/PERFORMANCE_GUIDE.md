@@ -88,7 +88,7 @@ The script:
 |---------|-----|-------------|
 | `boost::lexical_cast` | 8-12x slower than alternatives | `num_conv::to_string/from_string` |
 | `dynamic_cast` for type checks | 10x slower for mismatches | `value->type_tag()` comparison |
-| `std::locale` construction | 3-4x overhead | `strftime` directly |
+| `std::locale` construction | 3-4x overhead | Fixed name tables + `snprintf` |
 | `substr()` for parsing | Allocates new string | `std::string_view` or index math |
 | Exceptions for control flow | ~850x slower than return codes | Return codes or error flags |
 
@@ -99,7 +99,8 @@ The script:
 | `std::to_string()` for integers | Highly optimized in modern libc++ |
 | `std::from_chars()` for parsing | No locale overhead |
 | `ValueTypeTag` enum comparison | O(1) type identification |
-| Stack buffers with `snprintf`/`strftime` | Avoids heap allocation |
+| Stack buffers with `snprintf` | Avoids heap allocation |
+| Locale-free wire formats: English name tables for dates, `num_conv` for doubles | `setlocale()` in the program must not change them |
 | Lookup tables for decoding | O(1) vs O(n) search |
 
 ## Key Optimizations Applied
