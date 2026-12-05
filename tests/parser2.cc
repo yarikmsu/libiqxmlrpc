@@ -4,8 +4,8 @@
 #include <vector>
 #include <algorithm>
 #include <sstream>
+#include <future>
 #include <stdexcept>
-#include <thread>
 #include <boost/test/test_tools.hpp>
 #include <boost/test/unit_test.hpp>
 #include "libiqxmlrpc/value.h"
@@ -572,7 +572,8 @@ BOOST_AUTO_TEST_CASE(test_max_parse_depth_constant)
 
 BOOST_AUTO_TEST_CASE(test_parser_default_max_depth)
 {
-  Parser p("<int>1</int>");
+  const std::string xml = "<int>1</int>";
+  Parser p(xml);
   BOOST_CHECK_EQUAL(p.max_depth(), DEFAULT_MAX_PARSE_DEPTH);
 }
 
@@ -648,42 +649,21 @@ BOOST_AUTO_TEST_CASE(test_max_parse_depth_limit_fits_thread_stack)
   // The builders recurse once per nesting level. 85 array or struct levels
   // put the innermost <int> at depth 255, the most levels the limit of 256
   // allows; 86 levels go over it. The rejected input uses the most stack,
-  // because its exception unwinds from the deepest level. Parse all four
+  // because its exception unwinds from the deepest level. Parse each one
   // on a new thread: on macOS such a thread has only 512 KiB of stack (on
-  // Linux it usually has 8 MiB, so this proves less).
-  const std::string arrays = generate_nested_arrays(85);
-  const std::string structs = generate_nested_structs(85);
-  const std::string deeper_arrays = generate_nested_arrays(86);
-  const std::string deeper_structs = generate_nested_structs(86);
-
-  // An exception must not leave the thread, so each result is a flag.
-  auto rejected = [](const std::string& xml) {
-    try {
-      parse_value(xml, MAX_PARSE_DEPTH_LIMIT);
-    } catch (const Parse_depth_error&) {
-      return true;
-    } catch (...) {
-    }
-    return false;
+  // Linux it usually has 8 MiB, so this proves less). get() brings the
+  // thread's result or exception back to this thread.
+  auto parse_on_new_thread = [](const std::string& xml) {
+    return std::async(std::launch::async, [&xml] {
+      return parse_value(xml, MAX_PARSE_DEPTH_LIMIT);
+    }).get();
   };
-  bool arrays_parsed = false;
-  bool structs_parsed = false;
-  bool deeper_arrays_rejected = false;
-  bool deeper_structs_rejected = false;
-  std::thread t([&] {
-    try {
-      arrays_parsed = parse_value(arrays, MAX_PARSE_DEPTH_LIMIT).is_array();
-      structs_parsed = parse_value(structs, MAX_PARSE_DEPTH_LIMIT).is_struct();
-    } catch (...) {
-    }
-    deeper_arrays_rejected = rejected(deeper_arrays);
-    deeper_structs_rejected = rejected(deeper_structs);
-  });
-  t.join();
-  BOOST_CHECK(arrays_parsed);
-  BOOST_CHECK(structs_parsed);
-  BOOST_CHECK(deeper_arrays_rejected);
-  BOOST_CHECK(deeper_structs_rejected);
+  BOOST_CHECK(parse_on_new_thread(generate_nested_arrays(85)).is_array());
+  BOOST_CHECK(parse_on_new_thread(generate_nested_structs(85)).is_struct());
+  BOOST_CHECK_THROW(parse_on_new_thread(generate_nested_arrays(86)),
+                    Parse_depth_error);
+  BOOST_CHECK_THROW(parse_on_new_thread(generate_nested_structs(86)),
+                    Parse_depth_error);
 }
 
 //

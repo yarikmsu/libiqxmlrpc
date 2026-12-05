@@ -15,7 +15,7 @@ namespace iqxmlrpc {
 //! change it.
 constexpr int DEFAULT_MAX_PARSE_DEPTH = 32;
 
-//! Lowest maximum depth that can be set. The faultCode value of a fault
+//! Lowest maximum depth that can be set. The faultCode <int> of a fault
 //! response is at depth 6, so a lower limit would turn every fault reply
 //! into Parse_depth_error.
 constexpr int MIN_PARSE_DEPTH_LIMIT = 6;
