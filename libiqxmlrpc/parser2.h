@@ -108,6 +108,10 @@ public:
                   int max_depth = DEFAULT_MAX_PARSE_DEPTH);
   explicit Parser(const std::string&&, int = DEFAULT_MAX_PARSE_DEPTH) = delete;
 
+  //! A copy would share the reader and could outlive buf unnoticed.
+  Parser(const Parser&) = delete;
+  Parser& operator=(const Parser&) = delete;
+
   void
   parse(BuilderBase& builder);
 

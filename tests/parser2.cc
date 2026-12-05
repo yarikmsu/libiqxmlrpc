@@ -776,5 +776,10 @@ static_assert(!std::is_constructible_v<Parser, std::string&&, int>,
               "a temporary string must not build a Parser with a depth");
 static_assert(!std::is_constructible_v<Parser, const char*>,
               "a string literal must not build a Parser");
+// A copy would share the reader, so it could outlive the string unseen.
+static_assert(!std::is_copy_constructible_v<Parser>,
+              "a Parser must not be copied");
+static_assert(!std::is_copy_assignable_v<Parser>,
+              "a Parser must not be copy-assigned");
 
 // vim:ts=2:sw=2:et
