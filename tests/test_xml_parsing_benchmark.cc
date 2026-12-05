@@ -45,6 +45,13 @@ std::string generate_request_with_n_params(size_t n) {
   return xml;
 }
 
+std::string generate_request_with_string(size_t len) {
+  return "<?xml version=\"1.0\"?>\n"
+         "<methodCall><methodName>test.big</methodName><params>"
+         "<param><value><string>" + std::string(len, 'x') +
+         "</string></value></param></params></methodCall>";
+}
+
 std::string generate_response_with_array(size_t n) {
   std::string xml = R"(<?xml version="1.0"?>
 <methodResponse>
@@ -149,6 +156,7 @@ void benchmark_request_parsing() {
   const std::string simple_req = generate_simple_request();
   const std::string multi_param_10 = generate_request_with_n_params(10);
   const std::string multi_param_100 = generate_request_with_n_params(100);
+  const std::string string_1mb = generate_request_with_string(1024 * 1024);
 
   // Simple request (1 param)
   PERF_BENCHMARK("parse_request_simple", 10000, {
@@ -165,6 +173,13 @@ void benchmark_request_parsing() {
   // Request with 100 params
   PERF_BENCHMARK("parse_request_100_params", 1000, {
     std::unique_ptr<Request> req(parse_request(multi_param_100));
+    do_not_optimize(req.get());
+  });
+
+  // One 1 MiB string param: the cost of handling the whole message
+  // (copies of it, for one) shows here more than in many small values
+  PERF_BENCHMARK("parse_request_1mb_string", 200, {
+    std::unique_ptr<Request> req(parse_request(string_1mb));
     do_not_optimize(req.get());
   });
 }

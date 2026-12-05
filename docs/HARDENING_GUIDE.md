@@ -26,10 +26,11 @@ server.set_max_request_sz(10 * 1024 * 1024);  // 10 MB
 
 **Recommendation:** 10 MB covers most XML-RPC payloads. Set lower if your methods only accept small parameters.
 
-**Memory note:** XML parsing temporarily requires ~2x the value size in memory
-(libxml2 internal buffer + application string). A 100 MB request body may use
-~200 MB of heap during parsing. Factor this into your `max_request_sz` setting
-relative to available server memory.
+**Memory note:** While a request is parsed, the server holds both the request
+body and the values parsed from it, so it needs about 2x the body size in
+memory. A 100 MB request body may use ~200 MB of heap during parsing (more
+with libxml2 versions that copy the body). Factor this into your
+`max_request_sz` setting relative to available server memory.
 
 ### XML Nesting Depth Limit
 

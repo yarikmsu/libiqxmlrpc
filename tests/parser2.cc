@@ -6,6 +6,7 @@
 #include <sstream>
 #include <future>
 #include <stdexcept>
+#include <type_traits>
 #include <boost/test/test_tools.hpp>
 #include <boost/test/unit_test.hpp>
 #include "libiqxmlrpc/value.h"
@@ -764,5 +765,16 @@ BOOST_AUTO_TEST_CASE(test_parse_large_text_content)
   std::string xml = "<string>" + large_text + "</string>";
   BOOST_CHECK_EQUAL(parse_value(xml).get_string(), large_text);
 }
+
+// The reader reads the caller's string while parse() runs and keeps no
+// copy, so a Parser built from a temporary would read freed memory.
+static_assert(!std::is_constructible_v<Parser, std::string&&>,
+              "a temporary string must not build a Parser");
+static_assert(!std::is_constructible_v<Parser, const std::string&&>,
+              "a const temporary string must not build a Parser");
+static_assert(!std::is_constructible_v<Parser, std::string&&, int>,
+              "a temporary string must not build a Parser with a depth");
+static_assert(!std::is_constructible_v<Parser, const char*>,
+              "a string literal must not build a Parser");
 
 // vim:ts=2:sw=2:et
