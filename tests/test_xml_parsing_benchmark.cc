@@ -176,8 +176,8 @@ void benchmark_request_parsing() {
     do_not_optimize(req.get());
   });
 
-  // One 1 MiB string param: the cost of handling the whole message
-  // (copies of it, for one) shows here more than in many small values
+  // One 1 MiB string param: per-byte costs, which the many small values
+  // above hide. parse-memory-test measures the memory of such a parse.
   PERF_BENCHMARK("parse_request_1mb_string", 200, {
     std::unique_ptr<Request> req(parse_request(string_1mb));
     do_not_optimize(req.get());
