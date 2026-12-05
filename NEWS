@@ -258,9 +258,9 @@ Look into ChangeLog file for full list of changes.
 
   Performance Optimizations:
     * The XML parser no longer makes a copy of the whole request or
-      response. libxml2 never read that copy, and it doubled the extra
-      memory of a parse: a request with a 10 MiB string needed 21.6 MiB
-      more while it was parsed, and now needs 11.6 MiB.
+      response, which libxml2 never read. A parse now needs less memory,
+      by the size of the input: for a request with a 10 MiB string, the
+      extra heap during the parse fell from 31.4 MiB to 21.4 MiB.
 
   Compatibility notes:
     * parse_request() and parse_response() now have a second overload, so
