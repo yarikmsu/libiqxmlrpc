@@ -321,7 +321,8 @@ BOOST_FIXTURE_TEST_CASE(server_rejects_deep_request_by_default, IntegrationFixtu
   BOOST_CHECK_EQUAL(r.fault_code(), -32700);
 
   // A value out of range throws and keeps the old one.
-  BOOST_CHECK_THROW(server().set_max_parse_depth(0), std::invalid_argument);
+  BOOST_CHECK_THROW(server().set_max_parse_depth(MIN_PARSE_DEPTH_LIMIT - 1),
+                    std::invalid_argument);
   BOOST_CHECK_THROW(server().set_max_parse_depth(MAX_PARSE_DEPTH_LIMIT + 1),
                     std::invalid_argument);
   BOOST_CHECK_EQUAL(server().get_max_parse_depth(), DEFAULT_MAX_PARSE_DEPTH);

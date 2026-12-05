@@ -120,8 +120,8 @@ public:
       struct level adds 3. A deeper response makes execute() throw
       Parse_depth_error, and a keep-alive connection is closed.
       \param depth Default DEFAULT_MAX_PARSE_DEPTH (32).
-      \throws std::invalid_argument unless
-      1 <= depth <= MAX_PARSE_DEPTH_LIMIT (256); see parse_depth.h.
+      \throws std::invalid_argument unless MIN_PARSE_DEPTH_LIMIT (6)
+      <= depth <= MAX_PARSE_DEPTH_LIMIT (256); see parse_depth.h.
   */
   void set_max_parse_depth(int depth);
 

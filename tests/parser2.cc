@@ -561,6 +561,7 @@ BOOST_AUTO_TEST_CASE(test_max_parse_depth_constant)
   // Verify the constant is accessible and has a reasonable value
   BOOST_CHECK(BuilderBase::MAX_PARSE_DEPTH > 0);
   BOOST_CHECK(BuilderBase::MAX_PARSE_DEPTH <= MAX_PARSE_DEPTH_LIMIT);
+  BOOST_CHECK_EQUAL(MIN_PARSE_DEPTH_LIMIT, 6);
   BOOST_CHECK_EQUAL(MAX_PARSE_DEPTH_LIMIT, 256);
   BOOST_CHECK_EQUAL(BuilderBase::MAX_PARSE_DEPTH, 32); // Current default
 }
@@ -614,41 +615,75 @@ BOOST_AUTO_TEST_CASE(test_max_parse_depth_range)
   const std::string xml = "<int>1</int>";
   BOOST_CHECK_THROW(Parser(xml, 0), std::invalid_argument);
   BOOST_CHECK_THROW(Parser(xml, -1), std::invalid_argument);
+  BOOST_CHECK_THROW(Parser(xml, MIN_PARSE_DEPTH_LIMIT - 1), std::invalid_argument);
   BOOST_CHECK_THROW(Parser(xml, MAX_PARSE_DEPTH_LIMIT + 1), std::invalid_argument);
-  BOOST_CHECK_NO_THROW(Parser(xml, 1));
+  BOOST_CHECK_NO_THROW(Parser(xml, MIN_PARSE_DEPTH_LIMIT));
   BOOST_CHECK_NO_THROW(Parser(xml, MAX_PARSE_DEPTH_LIMIT));
 
   BOOST_CHECK_THROW(std::unique_ptr<Request>(parse_request(xml, 0)),
                     std::invalid_argument);
-  BOOST_CHECK_THROW(parse_response(xml, 0), std::invalid_argument);
+  BOOST_CHECK_THROW(parse_response(xml, MIN_PARSE_DEPTH_LIMIT - 1),
+                    std::invalid_argument);
+}
+
+BOOST_AUTO_TEST_CASE(test_min_parse_depth_reads_fault_response)
+{
+  // The faultCode <int> is at depth 6: methodResponse, fault, value,
+  // struct, member, value, int. The lowest limit must still read it.
+  const std::string fault =
+    "<methodResponse><fault><value><struct>"
+    "<member><name>faultCode</name><value><int>4</int></value></member>"
+    "<member><name>faultString</name><value><string>Too many"
+    "</string></value></member>"
+    "</struct></value></fault></methodResponse>";
+
+  Response r = parse_response(fault, MIN_PARSE_DEPTH_LIMIT);
+  BOOST_REQUIRE(r.is_fault());
+  BOOST_CHECK_EQUAL(r.fault_code(), 4);
+  BOOST_CHECK_EQUAL(r.fault_string(), "Too many");
 }
 
 BOOST_AUTO_TEST_CASE(test_max_parse_depth_limit_fits_thread_stack)
 {
   // The builders recurse once per nesting level. 85 array or struct levels
-  // put the innermost <int> at depth 255, the deepest input the limit
-  // allows. Parse them on a new thread: on macOS such a thread has only
-  // 512 KiB of stack (on Linux it usually has 8 MiB, so this proves less).
+  // put the innermost <int> at depth 255, the most levels the limit of 256
+  // allows; 86 levels go over it. The rejected input uses the most stack,
+  // because its exception unwinds from the deepest level. Parse all four
+  // on a new thread: on macOS such a thread has only 512 KiB of stack (on
+  // Linux it usually has 8 MiB, so this proves less).
   const std::string arrays = generate_nested_arrays(85);
   const std::string structs = generate_nested_structs(85);
+  const std::string deeper_arrays = generate_nested_arrays(86);
+  const std::string deeper_structs = generate_nested_structs(86);
+
+  // An exception must not leave the thread, so each result is a flag.
+  auto rejected = [](const std::string& xml) {
+    try {
+      parse_value(xml, MAX_PARSE_DEPTH_LIMIT);
+    } catch (const Parse_depth_error&) {
+      return true;
+    } catch (...) {
+    }
+    return false;
+  };
   bool arrays_parsed = false;
   bool structs_parsed = false;
+  bool deeper_arrays_rejected = false;
+  bool deeper_structs_rejected = false;
   std::thread t([&] {
     try {
       arrays_parsed = parse_value(arrays, MAX_PARSE_DEPTH_LIMIT).is_array();
       structs_parsed = parse_value(structs, MAX_PARSE_DEPTH_LIMIT).is_struct();
     } catch (...) {
-      // An exception must not leave the thread; the flags stay false.
     }
+    deeper_arrays_rejected = rejected(deeper_arrays);
+    deeper_structs_rejected = rejected(deeper_structs);
   });
   t.join();
   BOOST_CHECK(arrays_parsed);
   BOOST_CHECK(structs_parsed);
-
-  BOOST_CHECK_THROW(parse_value(generate_nested_arrays(86), MAX_PARSE_DEPTH_LIMIT),
-                    Parse_depth_error);
-  BOOST_CHECK_THROW(parse_value(generate_nested_structs(86), MAX_PARSE_DEPTH_LIMIT),
-                    Parse_depth_error);
+  BOOST_CHECK(deeper_arrays_rejected);
+  BOOST_CHECK(deeper_structs_rejected);
 }
 
 //

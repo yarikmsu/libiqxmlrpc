@@ -1532,6 +1532,9 @@ BOOST_AUTO_TEST_CASE(max_parse_depth_checked)
     // A bad value throws and keeps the old one.
     BOOST_CHECK_THROW(opts.set_max_parse_depth(0), std::invalid_argument);
     BOOST_CHECK_THROW(
+        opts.set_max_parse_depth(iqxmlrpc::MIN_PARSE_DEPTH_LIMIT - 1),
+        std::invalid_argument);
+    BOOST_CHECK_THROW(
         opts.set_max_parse_depth(iqxmlrpc::MAX_PARSE_DEPTH_LIMIT + 1),
         std::invalid_argument);
     BOOST_CHECK_EQUAL(opts.max_parse_depth(), 64);

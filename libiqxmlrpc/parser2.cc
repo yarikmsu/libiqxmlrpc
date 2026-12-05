@@ -305,9 +305,10 @@ public:
 void
 check_max_parse_depth(int max_depth)
 {
-  if (max_depth < 1 || max_depth > MAX_PARSE_DEPTH_LIMIT) {
+  if (max_depth < MIN_PARSE_DEPTH_LIMIT || max_depth > MAX_PARSE_DEPTH_LIMIT) {
     throw std::invalid_argument(
-      "maximum XML parse depth must be from 1 to " +
+      "maximum XML parse depth must be from " +
+      std::to_string(MIN_PARSE_DEPTH_LIMIT) + " to " +
       std::to_string(MAX_PARSE_DEPTH_LIMIT) + ", got " +
       std::to_string(max_depth));
   }

@@ -23,7 +23,8 @@ class Value;
 LIBIQXMLRPC_API Response parse_response( const std::string& );
 
 //! Build response object from XML-formed string, with a maximum XML nesting
-//! depth other than DEFAULT_MAX_PARSE_DEPTH (see parse_depth.h).
+//! depth other than DEFAULT_MAX_PARSE_DEPTH (see parse_depth.h). Throws
+//! std::invalid_argument for a max_depth that check_max_parse_depth() rejects.
 LIBIQXMLRPC_API Response parse_response( const std::string&, int max_depth );
 
 //! Dump response to XML.

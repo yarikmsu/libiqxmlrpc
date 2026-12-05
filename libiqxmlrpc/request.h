@@ -19,7 +19,8 @@ typedef std::vector<Value> Param_list;
 LIBIQXMLRPC_API  Request* parse_request( const std::string& );
 
 //! Build request object from XML-formed string, with a maximum XML nesting
-//! depth other than DEFAULT_MAX_PARSE_DEPTH (see parse_depth.h).
+//! depth other than DEFAULT_MAX_PARSE_DEPTH (see parse_depth.h). Throws
+//! std::invalid_argument for a max_depth that check_max_parse_depth() rejects.
 LIBIQXMLRPC_API  Request* parse_request( const std::string&, int max_depth );
 
 //! Dump Request to XML.

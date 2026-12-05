@@ -46,7 +46,9 @@ client.set_max_parse_depth(64);  // responses
 ```
 
 **Recommendation:** Keep the default unless your methods need deeper data.
-The highest value is 256 (`MAX_PARSE_DEPTH_LIMIT` in `parse_depth.h`).
+Values from 6 to 256 are accepted (`MIN_PARSE_DEPTH_LIMIT` and
+`MAX_PARSE_DEPTH_LIMIT` in `parse_depth.h`). The lowest value is 6 because
+the code in a fault reply is at depth 6.
 
 ### Idle Connection Timeout
 

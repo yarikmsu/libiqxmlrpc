@@ -10,12 +10,12 @@
 #include "acceptor.h"
 #include "builtins.h"
 #include "connection.h"
-#include "parse_depth.h"
 #include "conn_factory.h"
 #include "dispatcher_manager.h"
 #include "executor.h"
 #include "firewall.h"
 #include "http.h"
+#include "parse_depth.h"
 #include "util.h"
 
 namespace iqnet
@@ -80,7 +80,8 @@ public:
   //! <methodCall> is at depth 0, and each array or struct level adds 3.
   //! Default DEFAULT_MAX_PARSE_DEPTH (32). A deeper request gets
   //! fault -32700. Throws std::invalid_argument unless
-  //! 1 <= depth <= MAX_PARSE_DEPTH_LIMIT (256); see parse_depth.h.
+  //! MIN_PARSE_DEPTH_LIMIT (6) <= depth <= MAX_PARSE_DEPTH_LIMIT (256);
+  //! see parse_depth.h.
   //! Can be called while the server runs.
   void set_max_parse_depth( int depth );
   int get_max_parse_depth() const;
