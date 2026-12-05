@@ -136,7 +136,6 @@ BuilderBase::do_visit_text(std::string&& text)
 class Parser::Impl {
 public:
   explicit Impl(const std::string& str):
-    buf(str),
     reader(nullptr),
     curr(),
     pushed_back(false),
@@ -148,7 +147,6 @@ public:
     if (str.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
       throw Parse_error("XML payload exceeds maximum supported size");
     }
-    const char* buf2 = str.data();
     int sz = static_cast<int>(str.size());
 #if (LIBXML_VERSION < 20703)
 #define XML_PARSE_HUGE 0
@@ -157,7 +155,9 @@ public:
     // CDATA section as a node of its own type, which the text checks
     // below do not see, so its value was lost. With it, CDATA also joins
     // the text next to it, so "x<![CDATA[y]]>z" is one text node.
-    reader = xmlReaderForMemory(buf2, sz, nullptr, nullptr,
+    // libxml2 may read str in place, without a copy: the caller must keep
+    // str alive and unchanged until the Parser is destroyed (see parser2.h).
+    reader = xmlReaderForMemory(str.data(), sz, nullptr, nullptr,
                                 XML_PARSE_NONET | XML_PARSE_HUGE | XML_PARSE_NOCDATA);
     if (!reader) {
       throw Parse_error("Failed to create XML reader");
@@ -295,7 +295,6 @@ public:
     return to_string(xmlGetNodePath(n));
   }
 
-  const std::string buf;
   xmlTextReaderPtr reader;
   ParseStep curr;
   bool pushed_back;
