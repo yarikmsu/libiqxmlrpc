@@ -4,6 +4,8 @@
 #include <vector>
 #include <algorithm>
 #include <sstream>
+#include <future>
+#include <stdexcept>
 #include <boost/test/test_tools.hpp>
 #include <boost/test/unit_test.hpp>
 #include "libiqxmlrpc/value.h"
@@ -20,9 +22,9 @@ using namespace iqxmlrpc;
 // values
 //
 
-Value parse_value(const std::string& s)
+Value parse_value(const std::string& s, int max_depth = DEFAULT_MAX_PARSE_DEPTH)
 {
-  Parser p(s);
+  Parser p(s, max_depth);
   ValueBuilder b(p);
   b.build();
   return Value(b.result());
@@ -558,8 +560,110 @@ BOOST_AUTO_TEST_CASE(test_max_parse_depth_constant)
 {
   // Verify the constant is accessible and has a reasonable value
   BOOST_CHECK(BuilderBase::MAX_PARSE_DEPTH > 0);
-  BOOST_CHECK(BuilderBase::MAX_PARSE_DEPTH <= 256); // Sanity check - not too large
+  BOOST_CHECK(BuilderBase::MAX_PARSE_DEPTH <= MAX_PARSE_DEPTH_LIMIT);
+  BOOST_CHECK_EQUAL(MIN_PARSE_DEPTH_LIMIT, 6);
+  BOOST_CHECK_EQUAL(MAX_PARSE_DEPTH_LIMIT, 256);
   BOOST_CHECK_EQUAL(BuilderBase::MAX_PARSE_DEPTH, 32); // Current default
+}
+
+//
+// configurable depth limit
+//
+
+BOOST_AUTO_TEST_CASE(test_parser_default_max_depth)
+{
+  const std::string xml = "<int>1</int>";
+  Parser p(xml);
+  BOOST_CHECK_EQUAL(p.max_depth(), DEFAULT_MAX_PARSE_DEPTH);
+}
+
+BOOST_AUTO_TEST_CASE(test_configured_depth_boundary)
+{
+  // With n array levels the innermost <int> is at depth 3n: 12 here.
+  const std::string xml = generate_nested_arrays(4);
+  BOOST_CHECK(parse_value(xml, 12).is_array());
+
+  try {
+    parse_value(xml, 11);
+    BOOST_FAIL("Parse_depth_error expected");
+  } catch (const Parse_depth_error& e) {
+    BOOST_CHECK_EQUAL(std::string(e.what()),
+                      "Parser error. Maximum XML depth exceeded (12 > 11)");
+  }
+}
+
+BOOST_AUTO_TEST_CASE(test_configured_depth_request_and_response)
+{
+  // The innermost <int> is at depth 40 in both messages, over the default.
+  const std::string value = generate_nested_arrays(12);
+  const std::string req =
+    "<methodCall><methodName>m</methodName><params><param><value>" + value +
+    "</value></param></params></methodCall>";
+  const std::string resp =
+    "<methodResponse><params><param><value>" + value +
+    "</value></param></params></methodResponse>";
+
+  BOOST_CHECK_THROW(std::unique_ptr<Request>(parse_request(req)), Parse_depth_error);
+  std::unique_ptr<Request> r(parse_request(req, 64));
+  BOOST_CHECK(r->get_params().at(0).is_array());
+
+  BOOST_CHECK_THROW(parse_response(resp), Parse_depth_error);
+  BOOST_CHECK(parse_response(resp, 64).value().is_array());
+}
+
+BOOST_AUTO_TEST_CASE(test_max_parse_depth_range)
+{
+  const std::string xml = "<int>1</int>";
+  BOOST_CHECK_THROW(Parser(xml, 0), std::invalid_argument);
+  BOOST_CHECK_THROW(Parser(xml, -1), std::invalid_argument);
+  BOOST_CHECK_THROW(Parser(xml, MIN_PARSE_DEPTH_LIMIT - 1), std::invalid_argument);
+  BOOST_CHECK_THROW(Parser(xml, MAX_PARSE_DEPTH_LIMIT + 1), std::invalid_argument);
+  BOOST_CHECK_NO_THROW(Parser(xml, MIN_PARSE_DEPTH_LIMIT));
+  BOOST_CHECK_NO_THROW(Parser(xml, MAX_PARSE_DEPTH_LIMIT));
+
+  BOOST_CHECK_THROW(std::unique_ptr<Request>(parse_request(xml, 0)),
+                    std::invalid_argument);
+  BOOST_CHECK_THROW(parse_response(xml, MIN_PARSE_DEPTH_LIMIT - 1),
+                    std::invalid_argument);
+}
+
+BOOST_AUTO_TEST_CASE(test_min_parse_depth_reads_fault_response)
+{
+  // The faultCode <int> is at depth 6: methodResponse, fault, value,
+  // struct, member, value, int. The lowest limit must still read it.
+  const std::string fault =
+    "<methodResponse><fault><value><struct>"
+    "<member><name>faultCode</name><value><int>4</int></value></member>"
+    "<member><name>faultString</name><value><string>Too many"
+    "</string></value></member>"
+    "</struct></value></fault></methodResponse>";
+
+  Response r = parse_response(fault, MIN_PARSE_DEPTH_LIMIT);
+  BOOST_REQUIRE(r.is_fault());
+  BOOST_CHECK_EQUAL(r.fault_code(), 4);
+  BOOST_CHECK_EQUAL(r.fault_string(), "Too many");
+}
+
+BOOST_AUTO_TEST_CASE(test_max_parse_depth_limit_fits_thread_stack)
+{
+  // The builders recurse once per nesting level. 85 array or struct levels
+  // put the innermost <int> at depth 255, the most levels the limit of 256
+  // allows; 86 levels go over it. The rejected input uses the most stack,
+  // because its exception unwinds from the deepest level. Parse each one
+  // on a new thread: on macOS such a thread has only 512 KiB of stack (on
+  // Linux it usually has 8 MiB, so this proves less). get() brings the
+  // thread's result or exception back to this thread.
+  auto parse_on_new_thread = [](const std::string& xml) {
+    return std::async(std::launch::async, [&xml] {
+      return parse_value(xml, MAX_PARSE_DEPTH_LIMIT);
+    }).get();
+  };
+  BOOST_CHECK(parse_on_new_thread(generate_nested_arrays(85)).is_array());
+  BOOST_CHECK(parse_on_new_thread(generate_nested_structs(85)).is_struct());
+  BOOST_CHECK_THROW(parse_on_new_thread(generate_nested_arrays(86)),
+                    Parse_depth_error);
+  BOOST_CHECK_THROW(parse_on_new_thread(generate_nested_structs(86)),
+                    Parse_depth_error);
 }
 
 //

@@ -81,7 +81,7 @@ Response Client_connection::process_session( const Request& req, const XHeaders&
   if( res_h->code() != 200 )
     throw Error_response( res_h->phrase(), res_h->code() );
 
-  return parse_response( res_p->content() );
+  return parse_response( res_p->content(), opts().max_parse_depth() );
 }
 
 std::unique_ptr<http::Packet> Client_connection::read_response( const std::string& s, bool hdr_only )

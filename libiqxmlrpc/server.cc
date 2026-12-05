@@ -16,6 +16,7 @@
 #include "server.h"
 #include "auth_plugin.h"
 #include "http_errors.h"
+#include "parse_depth.h"
 #include "reactor.h"
 #include "reactor_interrupter.h"
 #include "request.h"
@@ -52,6 +53,7 @@ public:
 
   std::atomic<int64_t> idle_timeout_ms{0};
   std::atomic<int64_t> discard_timeout_ms{30000};
+  std::atomic<int> max_parse_depth{DEFAULT_MAX_PARSE_DEPTH};
 
   // Mutex for connections set - provides defensive synchronization.
   // Currently all access is from the reactor thread, but mutex protects
@@ -88,6 +90,7 @@ public:
       require_tls_for_auth_(false),
       idle_timeout_ms(0),
       discard_timeout_ms(30000),
+      max_parse_depth(DEFAULT_MAX_PARSE_DEPTH),
       connections(),
       discard_deadlines(),
       connections_mutex(),
@@ -181,6 +184,17 @@ void Server::set_max_request_sz( size_t sz )
 size_t Server::get_max_request_sz() const
 {
   return impl->max_req_sz;
+}
+
+void Server::set_max_parse_depth( int depth )
+{
+  check_max_parse_depth(depth);
+  impl->max_parse_depth = depth;
+}
+
+int Server::get_max_parse_depth() const
+{
+  return impl->max_parse_depth;
 }
 
 void Server::set_verification_level( http::Verification_level lev )
@@ -361,7 +375,8 @@ void Server::schedule_execute( std::unique_ptr<http::Packet> packet, Server_conn
 
   try {
     std::optional<std::string> authname = authenticate(*packet, impl->auth_plugin);
-    std::unique_ptr<Request> req( parse_request(packet->content()) );
+    std::unique_ptr<Request> req(
+      parse_request(packet->content(), impl->max_parse_depth) );
 
     Method::Data mdata = {
       req->get_name(),

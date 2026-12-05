@@ -9,6 +9,7 @@
 #include <locale>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -18,6 +19,7 @@
 #include "libiqxmlrpc/http_errors.h"
 #include "libiqxmlrpc/http_host.h"
 #include "libiqxmlrpc/client_opts.h"
+#include "libiqxmlrpc/parse_depth.h"
 #include "libiqxmlrpc/value.h"
 #include "test_locale.h"
 
@@ -1516,6 +1518,26 @@ BOOST_AUTO_TEST_CASE(max_response_sz_setter_getter)
 
     opts.set_max_response_sz(SIZE_MAX);
     BOOST_CHECK_EQUAL(opts.max_response_sz(), SIZE_MAX);
+}
+
+BOOST_AUTO_TEST_CASE(max_parse_depth_checked)
+{
+    iqxmlrpc::Client_options opts(
+        iqnet::Inet_addr("127.0.0.1", 8080), "/RPC", "");
+    BOOST_CHECK_EQUAL(opts.max_parse_depth(), iqxmlrpc::DEFAULT_MAX_PARSE_DEPTH);
+
+    opts.set_max_parse_depth(64);
+    BOOST_CHECK_EQUAL(opts.max_parse_depth(), 64);
+
+    // A bad value throws and keeps the old one.
+    BOOST_CHECK_THROW(opts.set_max_parse_depth(0), std::invalid_argument);
+    BOOST_CHECK_THROW(
+        opts.set_max_parse_depth(iqxmlrpc::MIN_PARSE_DEPTH_LIMIT - 1),
+        std::invalid_argument);
+    BOOST_CHECK_THROW(
+        opts.set_max_parse_depth(iqxmlrpc::MAX_PARSE_DEPTH_LIMIT + 1),
+        std::invalid_argument);
+    BOOST_CHECK_EQUAL(opts.max_parse_depth(), 64);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

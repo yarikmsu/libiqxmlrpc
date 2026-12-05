@@ -31,6 +31,25 @@ server.set_max_request_sz(10 * 1024 * 1024);  // 10 MB
 ~200 MB of heap during parsing. Factor this into your `max_request_sz` setting
 relative to available server memory.
 
+### XML Nesting Depth Limit
+
+Prevents stack exhaustion from deeply nested XML. The parser recurses once
+per nesting level, so the depth is limited. The default of 32 allows 9
+nested arrays or structs in a request or response: the root element is at
+depth 0, a parameter's `<value>` is at depth 3, and each array or struct
+level adds 3. A deeper request gets fault -32700; a deeper
+response makes the client's `execute()` throw `Parse_depth_error`.
+
+```cpp
+server.set_max_parse_depth(64);  // requests
+client.set_max_parse_depth(64);  // responses
+```
+
+**Recommendation:** Keep the default unless your methods need deeper data.
+Values from 6 to 256 are accepted (`MIN_PARSE_DEPTH_LIMIT` and
+`MAX_PARSE_DEPTH_LIMIT` in `parse_depth.h`). The lowest value is 6 because
+the code in a fault reply is at depth 6.
+
 ### Idle Connection Timeout
 
 Prevents Slow Loris attacks — connections that send data slowly to hold server resources (Finding #8).
@@ -349,6 +368,7 @@ int main() {
 |---------|--------|--------|---------|-------------|
 | Max request size | `set_max_request_sz()` | — | 0 (unlimited) | 10 MB |
 | Max response size | — | `set_max_response_sz()` | 0 (unlimited) | 10 MB |
+| Max XML depth | `set_max_parse_depth()` | `set_max_parse_depth()` | 32 | 32 |
 | Idle timeout | `set_idle_timeout()` | — | 0 (none) | 30s |
 | Discard timeout | `set_discard_timeout()` | — | 30s | 30s |
 | Connection timeout | — | `set_timeout()` | -1 (infinite) | 30s |
