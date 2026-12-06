@@ -183,6 +183,21 @@ void check_host_value(const std::string& host)
     throw Http_header_error("invalid Host header");
 }
 
+// Appends a read to the body buffer. The buffer grows to 4x the bytes
+// received, so a large body is copied a few times instead of at every
+// doubling. The growth follows received bytes, not Content-Length, which
+// the peer sets and the size limits (off by default) may not cap: a peer
+// that sends only a header makes the reader hold nothing. The buffer does
+// not grow past Content-Length (unless the peer sends more), because the
+// packet keeps it while the body is parsed.
+void append_body(std::string& body, const std::string& read, size_t content_length)
+{
+  const size_t needed = body.size() + read.size();
+  if (needed > body.capacity() && !safe_math::would_overflow_mul(needed, 4))
+    body.reserve(std::max(needed, std::min(content_length, 4 * needed)));
+  body += read;
+}
+
 } // anonymous namespace
 
 namespace names {
@@ -1034,7 +1049,7 @@ std::unique_ptr<Packet> Packet_reader::read_packet( const std::string& s, bool h
     }
   }
   else
-    content_cache += s;
+    append_body( content_cache, s, header->content_length() );
 
   if( header )
   {
@@ -1050,7 +1065,9 @@ std::unique_ptr<Packet> Packet_reader::read_packet( const std::string& s, bool h
     if( ready )
     {
       content_cache.erase( header->content_length(), std::string::npos );
-      auto packet = std::make_unique<Packet>( header, content_cache );
+      // The packet takes the buffer, so the body is not held twice while
+      // it is parsed; clear() empties content_cache for the next packet.
+      auto packet = std::make_unique<Packet>( header, std::move(content_cache) );
       constructed = true;
       return packet;
     }
