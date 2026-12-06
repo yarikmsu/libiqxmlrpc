@@ -273,6 +273,10 @@ Look into ChangeLog file for full list of changes.
       4x the bytes received, but not past Content-Length, so reading a
       1 MiB body is also 16-53% faster, and a peer that claims a large
       body makes the server hold memory only for the bytes it sends.
+    * A keep-alive connection of the server or the client no longer keeps
+      the memory of the reads that held the header of its last request or
+      response (up to 64 KiB, more when the header came in several reads)
+      while it waits for the next one: it now keeps only the header text.
 
   Compatibility notes:
     * parse_request() and parse_response() now have a second overload, so

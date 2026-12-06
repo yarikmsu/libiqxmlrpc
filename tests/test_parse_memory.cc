@@ -205,6 +205,43 @@ BOOST_AUTO_TEST_CASE(packet_reader_grows_with_received_bytes)
   BOOST_CHECK_LT(worst_excess, slack);
 }
 
+// A keep-alive connection keeps its reader while it waits for the next
+// request. The first read of a request also holds body bytes, up to the
+// size of the read buffer, and the reader must not keep that block once
+// the header is cut off: each idle connection would hold it.
+BOOST_AUTO_TEST_CASE(idle_packet_reader_frees_first_read)
+{
+  const std::string body(200000, 'a');
+  const std::string wire = "POST /RPC2 HTTP/1.1\r\nHost: localhost\r\nContent-Length: "
+                           + std::to_string(body.size()) + "\r\n\r\n" + body;
+  const size_t read_size = 65536;  // the size of a server's read buffer
+  const long long most_held = 1024;  // the header text, and malloc's rounding
+
+  // The numbers are checked after the loop, so that memory Boost.Test
+  // keeps from a check is not counted as held by the reader.
+  bool read_ok[2] = {};
+  long long held[2] = {};
+
+  iqxmlrpc::http::Packet_reader reader;
+  const long long start = live_bytes;
+  for (int request = 0; request < 2; ++request) {
+    std::unique_ptr<iqxmlrpc::http::Packet> packet;
+    for (size_t at = 0; at < wire.size(); at += read_size)
+      packet = reader.read_request(wire.substr(at, read_size));
+    read_ok[request] = packet && packet->content() == body;
+    packet.reset();
+    held[request] = live_bytes - start;
+  }
+
+  for (int request = 0; request < 2; ++request) {
+    BOOST_TEST_MESSAGE("Packet_reader: " << held[request] << " bytes held after request "
+                       << request + 1);
+    BOOST_TEST_INFO("request " << request + 1);
+    BOOST_CHECK(read_ok[request]);
+    BOOST_CHECK_LT(held[request], most_held);
+  }
+}
+
 namespace {
 // Runs read() once for each allocation it makes, failing allocation n on
 // run n, until a run makes fewer than n allocations. Each run must free

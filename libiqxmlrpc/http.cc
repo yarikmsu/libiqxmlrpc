@@ -1027,6 +1027,12 @@ bool Packet_reader::read_header( const std::string& s )
 
   content_cache.append(header_cache, content_start, std::string::npos);
   header_cache.erase(sep_pos);
+  // The block may hold whole reads, body bytes too. Without this the
+  // reader keeps it while the connection waits for the next request:
+  // clear() empties the string but keeps its block. The cost is one small
+  // allocation per request; on a keep-alive connection the first read of
+  // the next request then allocates again.
+  header_cache.shrink_to_fit();
   return true;
 }
 
