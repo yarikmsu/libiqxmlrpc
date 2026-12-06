@@ -601,6 +601,31 @@ void benchmark_http_header_parsing() {
     auto packet = reader.read_request(request_packet);
     perf::do_not_optimize(packet);
   });
+
+  // A 1 MiB body in 64 KiB reads, as a server reads it: by a new reader,
+  // and by one reader again and again, as on a keep-alive connection.
+  const std::string big_packet = "POST /RPC2 HTTP/1.1\r\nHost: localhost\r\nContent-Length: "
+                                 + std::to_string(1 << 20) + "\r\n\r\n"
+                                 + std::string(1 << 20, 'x');
+  std::vector<std::string> big_reads;
+  for (size_t at = 0; at < big_packet.size(); at += 65536)
+    big_reads.push_back(big_packet.substr(at, 65536));
+
+  PERF_BENCHMARK("perf_http_packet_read_1mb", ITERS, {
+    http::Packet_reader reader;
+    std::unique_ptr<http::Packet> packet;
+    for (const std::string& read : big_reads)
+      packet = reader.read_request(read);
+    perf::do_not_optimize(packet);
+  });
+
+  http::Packet_reader keep_alive_reader;
+  PERF_BENCHMARK("perf_http_packet_read_1mb_reused", ITERS, {
+    std::unique_ptr<http::Packet> packet;
+    for (const std::string& read : big_reads)
+      packet = keep_alive_reader.read_request(read);
+    perf::do_not_optimize(packet);
+  });
 }
 
 // ============================================================================

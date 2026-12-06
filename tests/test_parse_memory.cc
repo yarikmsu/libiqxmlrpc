@@ -1,5 +1,5 @@
-// Peak heap use of parse_request() and parse_response() for one big value.
-// Run with --log_level=message to see the numbers.
+// Heap use of reading and parsing a request or response with one big
+// value. Run with --log_level=message to see the numbers.
 #define BOOST_TEST_MODULE parse_memory_test
 #include <boost/test/unit_test.hpp>
 
@@ -10,6 +10,7 @@
 #include <new>
 #include <optional>
 #include <string>
+#include <vector>
 
 #ifdef __APPLE__
 #include <malloc/malloc.h>
@@ -17,6 +18,7 @@
 #include <malloc.h>
 #endif
 
+#include "libiqxmlrpc/http.h"
 #include "libiqxmlrpc/request.h"
 #include "libiqxmlrpc/response.h"
 #include "libiqxmlrpc/value.h"
@@ -128,6 +130,75 @@ BOOST_AUTO_TEST_CASE(response_parse_does_not_copy_input)
   report("parse_response", peak);
   BOOST_REQUIRE(response->value().get_string() == big_string);
   BOOST_CHECK_LT(peak, string_size * 5 / 2);
+}
+
+// The reader collects the body in a buffer, and the packet must take that
+// buffer, not copy it. With a copy, the body is in memory twice while the
+// request is parsed, and the reader keeps its buffer until the next
+// request on the connection. The buffer must also not grow past the body:
+// the packet keeps the whole block while the body is parsed.
+BOOST_AUTO_TEST_CASE(packet_reader_does_not_copy_body)
+{
+  const std::string wire = "POST /RPC2 HTTP/1.1\r\nHost: localhost\r\nContent-Length: "
+                           + std::to_string(string_size) + "\r\n\r\n" + big_string;
+  const size_t read_size = 65536;  // the size of a server's read buffer
+  std::vector<std::string> reads;
+  for (size_t at = 0; at < wire.size(); at += read_size)
+    reads.push_back(wire.substr(at, read_size));
+
+  iqxmlrpc::http::Packet_reader reader;
+  std::unique_ptr<iqxmlrpc::http::Packet> packet;
+  const long long start = live_bytes;
+  for (const std::string& read : reads)
+    packet = reader.read_request(read);
+
+  BOOST_REQUIRE(packet && packet->content() == big_string);
+  // block_size() takes a void*: given a const one, GCC takes it to read
+  // the block and warns on the fresh blocks of operator new.
+  void* body_block = const_cast<char*>(packet->content().data());
+  const long long body_block_size = block_size(body_block);
+  const long long besides_packet = live_bytes - start - body_block_size;
+  packet.reset();
+  const long long after_packet = live_bytes - start;
+
+  BOOST_TEST_MESSAGE("Packet_reader: body block " << body_block_size << " bytes, "
+                     << besides_packet << " bytes besides it, "
+                     << after_packet << " bytes after the packet is freed");
+  BOOST_CHECK_LT(body_block_size, string_size + string_size / 8);
+  BOOST_CHECK_LT(besides_packet, string_size / 8);
+  BOOST_CHECK_LT(after_packet, string_size / 8);
+}
+
+// The peer sets Content-Length, and the size limits are off by default, so
+// the reader must hold memory in step with the bytes that arrived, not with
+// the size the peer claims.
+BOOST_AUTO_TEST_CASE(packet_reader_grows_with_received_bytes)
+{
+  const long long claimed = 100LL << 20;
+  const std::string head = "POST /RPC2 HTTP/1.1\r\nHost: localhost\r\nContent-Length: "
+                           + std::to_string(claimed) + "\r\n\r\n";
+  const std::string read(65536, 'a');
+  const long long max_growth = 4;     // the reader's growth step
+  const long long slack = 64 << 10;   // the header, and malloc's rounding
+
+  iqxmlrpc::http::Packet_reader reader;
+  const long long start = live_bytes;
+  BOOST_REQUIRE(!reader.read_request(head));
+  const long long after_header = live_bytes - start;
+
+  long long received = 0;
+  long long worst_excess = 0;  // the most held beyond max_growth x received
+  for (int i = 0; i < 20; ++i) {
+    BOOST_REQUIRE(!reader.read_request(read));
+    received += static_cast<long long>(read.size());
+    worst_excess = std::max(worst_excess, live_bytes - start - max_growth * received);
+  }
+
+  BOOST_TEST_MESSAGE("Packet_reader: " << after_header << " bytes held after a header that claims "
+                     << claimed << " bytes; at most " << worst_excess << " bytes beyond "
+                     << max_growth << "x the bytes received");
+  BOOST_CHECK_LT(after_header, slack);
+  BOOST_CHECK_LT(worst_excess, slack);
 }
 
 // vim:ts=2:sw=2:et
