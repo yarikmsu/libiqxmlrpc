@@ -97,11 +97,20 @@ protected:
 
 class Parser {
 public:
+  //! libxml2 may read buf in place, without a copy, so buf must stay alive
+  //! and unchanged until the Parser is destroyed. A temporary string would
+  //! die first, so the constructor for temporaries is deleted (const&&
+  //! takes both const and non-const temporaries).
   //! \param max_depth Maximum XML nesting depth; the root element is at
   //! depth 0. Deeper input throws Parse_depth_error. Must pass
   //! check_max_parse_depth().
   explicit Parser(const std::string& buf,
                   int max_depth = DEFAULT_MAX_PARSE_DEPTH);
+  explicit Parser(const std::string&&, int = DEFAULT_MAX_PARSE_DEPTH) = delete;
+
+  //! A copy would share the reader and could outlive buf unnoticed.
+  Parser(const Parser&) = delete;
+  Parser& operator=(const Parser&) = delete;
 
   void
   parse(BuilderBase& builder);
