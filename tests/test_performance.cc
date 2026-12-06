@@ -6,6 +6,7 @@
 
 #include "libiqxmlrpc/value.h"
 #include "libiqxmlrpc/value_type.h"
+#include "libiqxmlrpc/request.h"
 #include "libiqxmlrpc/response.h"
 #include "libiqxmlrpc/response_parser.h"
 #include "libiqxmlrpc/http.h"
@@ -472,6 +473,18 @@ void benchmark_parse_dump() {
     b.build();
     Response r = b.get();
     perf::do_not_optimize(r);
+  });
+
+  // One 1 MiB string param: per-byte costs, which the many small values
+  // above hide. parse-memory-test measures the memory of such a parse.
+  const std::string xml_1mb_string =
+      "<?xml version=\"1.0\"?>\n"
+      "<methodCall><methodName>test.big</methodName><params>"
+      "<param><value><string>" + std::string(1024 * 1024, 'x') +
+      "</string></value></param></params></methodCall>";
+  PERF_BENCHMARK("perf_parse_request_1mb_string", ITERS, {
+    std::unique_ptr<Request> req(parse_request(xml_1mb_string));
+    perf::do_not_optimize(req.get());
   });
 
   // Dump small response

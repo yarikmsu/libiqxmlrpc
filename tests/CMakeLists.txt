@@ -47,12 +47,17 @@ iqxmlrpc_test(socket-test test_socket.cc)
 if (NOT WIN32)
 	iqxmlrpc_test(accept-errors-test test_accept_errors.cc)
 endif()
-# This test replaces the global operator new, so it has its own executable.
-# The TSan runtime defines operator new too and cannot link with it; the
-# test is single-threaded, so TSan would find nothing in it anyway.
+# These tests replace the global operator new, so each has its own
+# executable. The TSan runtime defines operator new too and cannot link
+# with it; the tests are single-threaded, so TSan would find nothing in
+# them anyway.
 if (UNIX AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize=thread")
 	iqxmlrpc_test(accept-allocation-test test_accept_allocation.cc)
 	set_tests_properties(accept-allocation-test PROPERTIES TIMEOUT 30)
+	# Reads block sizes with malloc_size() or malloc_usable_size().
+	if (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+		iqxmlrpc_test(parse-memory-test test_parse_memory.cc)
+	endif()
 endif()
 iqxmlrpc_test(safe-math-test test_safe_math.cc)
 iqxmlrpc_test(perf-utils-test test_perf_utils.cc)
