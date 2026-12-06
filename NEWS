@@ -72,6 +72,10 @@ Look into ChangeLog file for full list of changes.
       could fill up with connections that did not exist.
     * If allocation of a new connection or its peer address fails, the
       server closes the accepted socket and keeps serving other clients.
+    * When memory ran out while the server or the client built a packet
+      from a received request or response, its HTTP header was freed
+      twice, which could crash the program, or, for the reply of an HTTPS
+      proxy, never freed. Now it is freed once.
     * Server::work() no longer returns after 1 s without traffic when
       set_idle_timeout() was called before it. Before, the server then
       stopped listening.
