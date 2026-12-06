@@ -49,7 +49,7 @@ jobs:
     # that keeps it apart from ClusterFuzzLite's.
     - name: Upload crash reproducers (${{ matrix.sanitizer }})
       if: failure()
-      uses: actions/upload-artifact@v7.0.1
+      uses: actions/upload-artifact@v7.0.2
       with:
         name: pr-crashes-${{ matrix.sanitizer }}
         path: out/artifacts
