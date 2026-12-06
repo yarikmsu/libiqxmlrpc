@@ -221,6 +221,9 @@ public:
   Packet( http::Header* header, const std::string& content );
   //! Move-enabled constructor for efficient response creation.
   Packet( http::Header* header, std::string&& content );
+  //! Takes the header from \p header only when this constructor runs, so
+  //! the caller keeps it if the allocation of the packet fails.
+  Packet( std::unique_ptr<http::Header> header, std::string&& content );
   virtual ~Packet();
 
   //! Sets header option "connection: {keep-alive|close}".
@@ -246,7 +249,7 @@ public:
 class Packet_reader {
   std::string header_cache;
   std::string content_cache;
-  Header* header;
+  std::unique_ptr<Header> header;  // passes to the packet built from it
   Verification_level ver_level_;
   bool constructed;
   size_t pkt_max_sz;
@@ -262,7 +265,7 @@ public:
   Packet_reader():
     header_cache(),
     content_cache(),
-    header(nullptr),
+    header(),
     ver_level_(HTTP_CHECK_WEAK),
     constructed(false),
     pkt_max_sz(0),
@@ -271,12 +274,6 @@ public:
     continue_sent_(false),
     reading_response_(false)
   {
-  }
-
-  ~Packet_reader()
-  {
-    if( !constructed )
-      delete header;
   }
 
   void set_verification_level(Verification_level lev)

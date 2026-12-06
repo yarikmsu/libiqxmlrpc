@@ -1,5 +1,6 @@
 // Heap use of reading and parsing a request or response with one big
-// value. Run with --log_level=message to see the numbers.
+// value, and what the reader frees when an allocation fails. Run with
+// --log_level=message to see the numbers.
 #define BOOST_TEST_MODULE parse_memory_test
 #include <boost/test/unit_test.hpp>
 
@@ -28,6 +29,7 @@
 namespace {
 long long live_bytes = 0;
 long long peak_bytes = 0;
+long long fail_countdown = 0;  // when above 0, the allocation that counts it to 0 fails
 
 long long block_size(void* block)
 {
@@ -41,6 +43,8 @@ long long block_size(void* block)
 
 void* operator new(std::size_t size)
 {
+  if (fail_countdown > 0 && --fail_countdown == 0)
+    throw std::bad_alloc();
   void* block = std::malloc(size == 0 ? 1 : size);
   if (!block)
     throw std::bad_alloc();
@@ -199,6 +203,61 @@ BOOST_AUTO_TEST_CASE(packet_reader_grows_with_received_bytes)
                      << max_growth << "x the bytes received");
   BOOST_CHECK_LT(after_header, slack);
   BOOST_CHECK_LT(worst_excess, slack);
+}
+
+namespace {
+// Runs read() once for each allocation it makes, failing allocation n on
+// run n, until a run makes fewer than n allocations. Each run must free
+// exactly what it took: a double free crashes, a leak stays in live_bytes.
+template <class Read>
+void fail_each_allocation(Read read)
+{
+  {
+    iqxmlrpc::http::Packet_reader reader;
+    BOOST_REQUIRE(read(reader));  // first-use allocations, such as statics
+  }
+  for (long long n = 1; ; ++n) {
+    const long long start = live_bytes;
+    bool read_ok = false;
+    bool none_failed = false;
+    {
+      iqxmlrpc::http::Packet_reader reader;
+      fail_countdown = n;
+      try {
+        read_ok = read(reader);
+      } catch (const std::exception&) {
+        // allocation n failed; what the reader freed is checked below
+      }
+      none_failed = fail_countdown > 0;
+      fail_countdown = 0;
+    }
+    const long long left = live_bytes - start;  // before Boost allocates
+    BOOST_TEST_INFO("allocation " << n << " failed");
+    BOOST_REQUIRE_EQUAL(left, 0);
+    if (none_failed) {
+      BOOST_REQUIRE(read_ok);
+      break;
+    }
+  }
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(packet_reader_frees_header_once_on_bad_alloc)
+{
+  const std::string request = "POST /RPC2 HTTP/1.1\r\nHost: localhost\r\n"
+                              "Content-Length: 4\r\n\r\nbody";
+  const std::string response = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nbody";
+
+  fail_each_allocation([&](iqxmlrpc::http::Packet_reader& reader) {
+    return reader.read_request(request) != nullptr;
+  });
+  fail_each_allocation([&](iqxmlrpc::http::Packet_reader& reader) {
+    return reader.read_response(response, false) != nullptr;
+  });
+  // The header alone, as an HTTPS client reads a proxy's CONNECT answer.
+  fail_each_allocation([&](iqxmlrpc::http::Packet_reader& reader) {
+    return reader.read_response(response, true) != nullptr;
+  });
 }
 
 // vim:ts=2:sw=2:et

@@ -912,6 +912,11 @@ Packet::Packet( Header* h, std::string&& co ):
   header_->set_content_length(content_.length());
 }
 
+Packet::Packet( std::unique_ptr<Header> h, std::string&& co ):
+  Packet( h.release(), std::move(co) )
+{
+}
+
 Packet::~Packet() = default;
 
 void Packet::set_keep_alive( bool keep_alive )
@@ -922,7 +927,7 @@ void Packet::set_keep_alive( bool keep_alive )
 // ---------------------------------------------------------------------------
 void Packet_reader::clear()
 {
-  header = nullptr;
+  header.reset();
   content_cache.erase();
   header_cache.erase();
   constructed = false;
@@ -1040,7 +1045,7 @@ std::unique_ptr<Packet> Packet_reader::read_packet( const std::string& s, bool h
 
     if (read_header(s))
     {
-      header = new Header_type(ver_level_, header_cache);
+      header = std::make_unique<Header_type>(ver_level_, header_cache);
       // check_sz() above ran before Content-Length was known. Check it
       // now, so that a request over the limit gets its error before the
       // server answers "Expect: 100-continue" (RFC 7231, 5.1.1).
@@ -1055,8 +1060,10 @@ std::unique_ptr<Packet> Packet_reader::read_packet( const std::string& s, bool h
   {
     if ( hdr_only )
     {
+      // Set before the packet is built: if building it throws, the next
+      // read still starts a new packet.
       constructed = true;
-      return std::make_unique<Packet>( header, std::string() );
+      return std::make_unique<Packet>( std::move(header), std::string() );
     }
 
     bool ready = (header->content_length() == 0 && s.empty()) ||
@@ -1065,11 +1072,10 @@ std::unique_ptr<Packet> Packet_reader::read_packet( const std::string& s, bool h
     if( ready )
     {
       content_cache.erase( header->content_length(), std::string::npos );
+      constructed = true;
       // The packet takes the buffer, so the body is not held twice while
       // it is parsed; clear() empties content_cache for the next packet.
-      auto packet = std::make_unique<Packet>( header, std::move(content_cache) );
-      constructed = true;
-      return packet;
+      return std::make_unique<Packet>( std::move(header), std::move(content_cache) );
     }
   }
 
