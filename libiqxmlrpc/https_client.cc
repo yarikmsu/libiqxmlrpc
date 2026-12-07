@@ -127,14 +127,12 @@ void Https_proxy_client_connection::handle_output( bool& )
 
 void Https_proxy_client_connection::handle_input( bool& )
 {
-  for( size_t sz = read_buf_sz(); (sz == read_buf_sz()) && !resp_packet ; )
-  {
-    sz = recv( read_buf(), read_buf_sz() );
-    if( sz == 0 )
-      throw iqnet::network_error( "Connection closed by peer.", false );
+  // One read for each event, as in Http_client_connection::handle_input().
+  const size_t sz = recv( read_buf(), read_buf_sz() );
+  if( sz == 0 )
+    throw iqnet::network_error( "Connection closed by peer.", false );
 
-    resp_packet = read_response( std::string(read_buf(), sz), true );
-  }
+  resp_packet = read_response( std::string(read_buf(), sz), true );
 
   if( resp_packet )
   {

@@ -95,8 +95,7 @@ std::unique_ptr<http::Packet> Client_connection::read_response( const std::strin
   preader.set_max_response_size( opts().max_response_sz() );
   // nullptr is a valid return meaning the packet is incomplete (more data expected).
   // The caller must supply subsequent data chunks via further calls until a non-null
-  // packet is returned; this may happen within a read loop or across multiple
-  // event-handler callbacks depending on the I/O model.
+  // packet is returned: each connection passes one read per event.
   return preader.read_response( s, hdr_only );
 }
 
