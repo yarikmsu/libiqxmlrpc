@@ -3,10 +3,17 @@
 //
 //  Integration tests: Client operations
 
+#include <chrono>
 #include <stdexcept>
+#include <string>
+#include <thread>
+
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include <boost/test/unit_test.hpp>
 
+#include "libiqxmlrpc/client_opts.h"
 #include "libiqxmlrpc/libiqxmlrpc.h"
 #include "libiqxmlrpc/http_server.h"
 #include "libiqxmlrpc/http_client.h"
@@ -86,6 +93,74 @@ BOOST_FIXTURE_TEST_CASE(client_array_value, IntegrationFixture)
   BOOST_CHECK(r.value().is_array());
   BOOST_CHECK_EQUAL(r.value().size(), 3u);
   BOOST_CHECK_EQUAL(r.value()[0].get_int(), 1);
+}
+
+// The client's socket is non-blocking, and a read that fills the read
+// buffer does not mean that more bytes are waiting. Here exactly the first
+// 64 KiB of the response wait in the socket when the client starts to
+// read, and the rest comes 100 ms later. A client that reads again at once
+// gets EAGAIN, and threw "Socket::recv: Resource temporarily unavailable".
+BOOST_AUTO_TEST_CASE(client_waits_after_read_that_fills_buffer)
+{
+  const std::string text(100000, 'a');
+  const std::string body = "<methodResponse><params><param><value><string>" + text
+                           + "</string></value></param></params></methodResponse>";
+  const std::string wire = "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: "
+                           + std::to_string(body.size()) + "\r\n\r\n" + body;
+  const size_t first_part = 65536;  // the size of the client's read buffer
+
+  int sv[2] = { -1, -1 };
+  BOOST_REQUIRE_EQUAL(::socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+  const int client_fd = sv[0];  // the connection closes it
+  const int server_fd = sv[1];
+  // Room for the first part, so that it is sent before the client reads.
+  const int buf_size = 1 << 20;
+  (void)::setsockopt(server_fd, SOL_SOCKET, SO_SNDBUF, &buf_size, sizeof(buf_size));
+  (void)::setsockopt(client_fd, SOL_SOCKET, SO_RCVBUF, &buf_size, sizeof(buf_size));
+  // When the client fails early, the thread sends to a socket shut down
+  // below. That must fail the send, not stop the test program with SIGPIPE.
+#ifdef MSG_NOSIGNAL
+  const int send_flags = MSG_NOSIGNAL;
+#else
+  const int send_flags = 0;
+  const int on = 1;
+  (void)::setsockopt(server_fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+#endif
+  const ssize_t sent = ::send(server_fd, wire.data(), first_part, send_flags | MSG_DONTWAIT);
+
+  Client_options opts(Inet_addr("127.0.0.1", 0), "/RPC", "localhost");
+  opts.set_timeout(5);  // a lost response fails the test instead of hanging it
+  std::string error;
+  size_t received = 0;
+  {
+    Http_client_connection conn(Socket(client_fd, Inet_addr("127.0.0.1", 0)), true);
+    conn.set_options(opts);
+    std::thread server([&] {
+      std::string request;
+      char buf[4096];
+      while (request.find("</methodCall>") == std::string::npos) {
+        const ssize_t n = ::recv(server_fd, buf, sizeof(buf), 0);
+        if (n <= 0)
+          return;
+        request.append(buf, static_cast<size_t>(n));
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      (void)::send(server_fd, wire.data() + first_part, wire.size() - first_part, send_flags);
+    });
+    try {
+      if (sent == static_cast<ssize_t>(first_part))
+        received = conn.process_session(Request("m", Param_list())).value().get_string().size();
+    } catch (const std::exception& e) {
+      error = e.what();
+    }
+    ::shutdown(client_fd, SHUT_RDWR);  // ends the thread's recv() if no request came
+    server.join();
+  }
+  ::close(server_fd);
+
+  BOOST_REQUIRE_EQUAL(sent, static_cast<ssize_t>(first_part));
+  BOOST_CHECK_EQUAL(error, "");
+  BOOST_CHECK_EQUAL(received, text.size());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

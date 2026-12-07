@@ -62,15 +62,15 @@ void Http_client_connection::handle_output( bool& )
 
 void Http_client_connection::handle_input( bool& )
 {
-  // cppcheck-suppress knownConditionTrueFalse
-  for( size_t sz = read_buf_sz(); (sz == read_buf_sz()) && !resp_packet ; )
-  {
-    sz = recv( read_buf(), read_buf_sz() );
-    if( sz == 0 )
-      throw iqnet::network_error( "Connection closed by peer.", false );
+  // One read for each event. The socket is non-blocking, and a read that
+  // fills the buffer does not mean that more bytes are waiting: reading
+  // again at once can fail with EAGAIN. The reactor calls again when more
+  // bytes arrive.
+  const size_t sz = recv( read_buf(), read_buf_sz() );
+  if( sz == 0 )
+    throw iqnet::network_error( "Connection closed by peer.", false );
 
-    resp_packet = read_response( std::string(read_buf(), sz) );
-  }
+  resp_packet = read_response( std::string(read_buf(), sz) );
 
   // cppcheck-suppress knownConditionTrueFalse
   if( resp_packet )

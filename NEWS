@@ -246,6 +246,12 @@ Look into ChangeLog file for full list of changes.
       longer (such as "Do., 03 Dez. 2026" on macOS) they did not fit the
       buffer, so the server sent a date kept from an earlier second or
       "Thu, 01 Jan 1970 00:00:00 GMT".
+    * The HTTP client no longer fails at random on responses larger than
+      64 KiB with "Socket::recv: Resource temporarily unavailable". When
+      one read filled its 64 KiB buffer, the client read again at once,
+      and failed when the rest of the response had not arrived yet. This
+      happened more often on a busy machine or a slow network. The HTTPS
+      client was not affected.
 
   New Features:
     * The maximum XML nesting depth can now be set: with
