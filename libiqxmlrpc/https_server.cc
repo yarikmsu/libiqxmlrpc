@@ -154,7 +154,9 @@ void Https_server_connection::recv_succeed( bool& terminate, size_t, size_t real
 
 void Https_server_connection::send_succeed( bool& terminate )
 {
-  response = std::string();
+  // Free the block. Assigning an empty string is not enough: libstdc++
+  // copies a short string into the block it already has.
+  std::string().swap(response);
 
   if( discard_input )
     reg_close_notify();

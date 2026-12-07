@@ -283,6 +283,11 @@ Look into ChangeLog file for full list of changes.
       the memory of the reads that held the header of its last request or
       response (up to 64 KiB, more when the header came in several reads)
       while it waits for the next one: it now keeps only the header text.
+    * A keep-alive connection no longer keeps the memory of the last
+      message it sent while it waits for the next call. The HTTP server
+      kept the memory of its last response, and with libstdc++ (Linux)
+      the HTTPS server too. The HTTP and HTTPS clients kept the memory of
+      their largest request.
 
   Compatibility notes:
     * parse_request() and parse_response() now have a second overload, so

@@ -118,7 +118,7 @@ void Https_proxy_client_connection::handle_output( bool& )
 
   if( out_str_offset >= out_str.length() )
   {
-    out_str.clear();  // Release memory
+    std::string().swap(out_str);  // free the block; clear() keeps it
     out_str_offset = 0;
     reactor->unregister_handler( this, Reactor_base::OUTPUT );
     reactor->register_handler( this, Reactor_base::INPUT );
@@ -190,6 +190,9 @@ void Https_client_connection::connect_succeed()
 
 void Https_client_connection::send_succeed( bool& )
 {
+  // Free the block: a keep-alive connection would hold its largest
+  // request while it waits for the next call.
+  std::string().swap(out_str);
   reg_recv( read_buf(), read_buf_sz() );
 }
 

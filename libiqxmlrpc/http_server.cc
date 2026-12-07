@@ -176,8 +176,9 @@ void Http_server_connection::handle_output( bool& terminate )
 
   if( sz == remaining )
   {
-    // Response fully sent - clear for potential reuse
-    response.clear();
+    // Free the block: clear() keeps it, and a keep-alive connection
+    // would hold its last response while it waits for a request.
+    std::string().swap(response);
     response_offset = 0;
 
     if( keep_alive )

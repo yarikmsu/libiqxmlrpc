@@ -1,16 +1,21 @@
 // Heap use of reading and parsing a request or response with one big
-// value, and what the reader frees when an allocation fails. Run with
-// --log_level=message to see the numbers.
+// value, what the reader frees when an allocation fails, and what a
+// keep-alive connection keeps between calls. Run with --log_level=message
+// to see the numbers.
 #define BOOST_TEST_MODULE parse_memory_test
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <new>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef __APPLE__
@@ -19,16 +24,26 @@
 #include <malloc.h>
 #endif
 
+#include "libiqxmlrpc/client.h"
+#include "libiqxmlrpc/executor.h"
 #include "libiqxmlrpc/http.h"
+#include "libiqxmlrpc/http_client.h"
+#include "libiqxmlrpc/http_server.h"
+#include "libiqxmlrpc/https_client.h"
+#include "libiqxmlrpc/https_server.h"
 #include "libiqxmlrpc/request.h"
 #include "libiqxmlrpc/response.h"
 #include "libiqxmlrpc/value.h"
 
-// Counts the bytes held through operator new. libxml2 allocates with
-// malloc(), so its own buffers are not counted. The test is single-threaded.
+#include "test_integration_common.h"
+
+// Counts the bytes held through operator new. libxml2 and OpenSSL allocate
+// with malloc(), so their own buffers are not counted. The counters are
+// atomic because the connection tests run a server thread; the other tests
+// run on one thread.
 namespace {
-long long live_bytes = 0;
-long long peak_bytes = 0;
+std::atomic<long long> live_bytes{0};
+std::atomic<long long> peak_bytes{0};
 long long fail_countdown = 0;  // when above 0, the allocation that counts it to 0 fails
 
 long long block_size(void* block)
@@ -48,8 +63,10 @@ void* operator new(std::size_t size)
   void* block = std::malloc(size == 0 ? 1 : size);
   if (!block)
     throw std::bad_alloc();
-  live_bytes += block_size(block);
-  peak_bytes = std::max(peak_bytes, live_bytes);
+  const long long now = live_bytes += block_size(block);
+  long long peak = peak_bytes;
+  while (now > peak && !peak_bytes.compare_exchange_weak(peak, now)) {
+  }
   return block;
 }
 
@@ -295,6 +312,176 @@ BOOST_AUTO_TEST_CASE(packet_reader_frees_header_once_on_bad_alloc)
   fail_each_allocation([&](iqxmlrpc::http::Packet_reader& reader) {
     return reader.read_response(response, true) != nullptr;
   });
+}
+
+namespace {
+void size_of(iqxmlrpc::Method*, const iqxmlrpc::Param_list& params, iqxmlrpc::Value& result)
+{
+  result = static_cast<int>(params.at(0).get_string().size());
+}
+
+void text_of_size(iqxmlrpc::Method*, const iqxmlrpc::Param_list& params, iqxmlrpc::Value& result)
+{
+  result = std::string(static_cast<size_t>(params.at(0).get_int()), 'a');
+}
+
+// Runs the server on a thread. Stops it and waits for the thread, also
+// when a call throws.
+class Running_server {
+public:
+  explicit Running_server(iqxmlrpc::Server& server):
+    server_(server), thread_([this] { work(); }) {}
+  ~Running_server()
+  {
+    server_.set_exit_flag();
+    server_.interrupt();
+    thread_.join();
+  }
+
+  Running_server(const Running_server&) = delete;
+  Running_server& operator=(const Running_server&) = delete;
+
+  // work() opens the listening socket, so a client that connects right
+  // after the thread starts may be refused. Retries for 2 s.
+  static void wait_until_listening(const iqnet::Inet_addr& addr)
+  {
+    for (int attempt = 0; ; ++attempt) {
+      iqnet::Socket probe;
+      try {
+        probe.connect(addr);
+        probe.close();
+        return;
+      } catch (const iqnet::network_error&) {
+        probe.close();
+        if (attempt == 200)
+          throw;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  }
+
+private:
+  void work()
+  {
+    // An exception that leaves the thread would end the test program
+    // without a word. The calls then fail with a network error.
+    try {
+      server_.work();
+    } catch (const std::exception& e) {
+      (void)std::fprintf(stderr, "server thread: %s\n", e.what());
+    }
+  }
+
+  iqxmlrpc::Server& server_;
+  std::thread thread_;
+};
+
+// The bytes in use above start, once they are below most_held, or after
+// two seconds. The client can have the whole reply before the server's
+// last send() returns, so the server may still free memory.
+long long held_after_call(long long start, long long most_held)
+{
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (live_bytes - start >= most_held && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  return live_bytes - start;
+}
+
+// A keep-alive connection waits for the next call with the buffer of the
+// last message it sent: the client's request, the server's response. The
+// buffer must not keep its block, or each idle connection holds a block
+// the size of a message it sent. The first call sends 1 MiB from the
+// client, the second 1 MiB from the server.
+template <class Server, class Connection>
+void check_idle_connections_free_sent_messages(const char* transport, int port)
+{
+  const long long most_held = string_size / 8;
+  const iqnet::Inet_addr addr("127.0.0.1", port);
+  iqxmlrpc::Serial_executor_factory executor_factory;
+  Server server(addr, &executor_factory);
+  iqxmlrpc::register_method(server, "size_of", size_of);
+  iqxmlrpc::register_method(server, "text_of_size", text_of_size);
+  Running_server running(server);
+  Running_server::wait_until_listening(addr);
+
+  // The numbers are checked after the calls, so that memory Boost.Test
+  // keeps from a check is not counted as held by the connections.
+  bool call_ok[2] = {};
+  long long held[2] = {};
+  {
+    iqxmlrpc::Client<Connection> client(addr);
+    client.set_keep_alive(true);
+    // The first calls make the connection, its read buffers, and the
+    // statics that stay in use.
+    client.execute("size_of", iqxmlrpc::Value("a"));
+    client.execute("text_of_size", iqxmlrpc::Value(1));
+
+    const long long start = live_bytes;
+    call_ok[0] = client.execute("size_of", iqxmlrpc::Value(big_string)).value().get_int()
+                 == string_size;
+    held[0] = held_after_call(start, most_held);
+    call_ok[1] = client.execute("text_of_size", iqxmlrpc::Value(static_cast<int>(string_size)))
+                 .value().get_string() == big_string;
+    held[1] = held_after_call(start, most_held);
+  }
+
+  const char* sender[2] = {"the client", "the server"};
+  for (int call = 0; call < 2; ++call) {
+    BOOST_TEST_MESSAGE(transport << ": " << held[call] << " bytes held after "
+                       << sender[call] << " sent 1 MiB");
+    BOOST_TEST_CONTEXT(transport << ", " << sender[call] << " sent 1 MiB") {
+      BOOST_CHECK(call_ok[call]);
+      BOOST_CHECK_LT(held[call], most_held);
+    }
+  }
+}
+
+// Sets the global SSL context, and removes it and its files at the end.
+class Test_ssl_context {
+public:
+  Test_ssl_context():
+    saved_(iqnet::ssl::ctx), files_(iqxmlrpc_test::create_temp_cert_files())
+  {
+    try {
+      iqnet::ssl::ctx = iqnet::ssl::Ctx::client_server(files_.first, files_.second);
+    } catch (...) {
+      remove_files();
+      throw;
+    }
+  }
+  ~Test_ssl_context()
+  {
+    delete iqnet::ssl::ctx;
+    iqnet::ssl::ctx = saved_;
+    remove_files();
+  }
+
+  Test_ssl_context(const Test_ssl_context&) = delete;
+  Test_ssl_context& operator=(const Test_ssl_context&) = delete;
+
+private:
+  void remove_files()
+  {
+    (void)std::remove(files_.first.c_str());
+    (void)std::remove(files_.second.c_str());
+  }
+
+  iqnet::ssl::Ctx* saved_;
+  std::pair<std::string, std::string> files_;
+};
+} // namespace
+
+BOOST_AUTO_TEST_CASE(idle_http_connections_free_sent_messages)
+{
+  check_idle_connections_free_sent_messages<iqxmlrpc::Http_server, iqxmlrpc::Http_client_connection>(
+    "HTTP", iqxmlrpc_test::PARSE_MEMORY_TEST_PORT);
+}
+
+BOOST_AUTO_TEST_CASE(idle_https_connections_free_sent_messages)
+{
+  Test_ssl_context ssl_context;
+  check_idle_connections_free_sent_messages<iqxmlrpc::Https_server, iqxmlrpc::Https_client_connection>(
+    "HTTPS", iqxmlrpc_test::PARSE_MEMORY_TEST_PORT + 1);
 }
 
 // vim:ts=2:sw=2:et

@@ -52,7 +52,7 @@ void Http_client_connection::handle_output( bool& )
 
   if( out_str_offset >= out_str.length() )
   {
-    out_str.clear();  // Release memory
+    std::string().swap(out_str);  // free the block; clear() keeps it
     out_str_offset = 0;
     reactor->unregister_handler( this, Reactor_base::OUTPUT );
     reactor->register_handler( this, Reactor_base::INPUT );

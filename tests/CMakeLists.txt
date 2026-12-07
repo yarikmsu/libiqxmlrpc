@@ -49,8 +49,7 @@ if (NOT WIN32)
 endif()
 # These tests replace the global operator new, so each has its own
 # executable. The TSan runtime defines operator new too and cannot link
-# with it; the tests are single-threaded, so TSan would find nothing in
-# them anyway.
+# with it.
 if (UNIX AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize=thread")
 	iqxmlrpc_test(accept-allocation-test test_accept_allocation.cc)
 	set_tests_properties(accept-allocation-test PROPERTIES TIMEOUT 30)

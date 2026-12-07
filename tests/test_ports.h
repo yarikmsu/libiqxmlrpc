@@ -20,11 +20,17 @@ constexpr int INTEGRATION_TEST_PORT_END = 20800;
 // thread-safety-test: offsets from port_offset in test_common.h.
 constexpr int THREAD_SAFETY_TEST_PORT = 20800;
 
+// parse-memory-test: an HTTP server on this port, then an HTTPS server on
+// the next one. thread-safety-test uses the ports up to 20809.
+constexpr int PARSE_MEMORY_TEST_PORT = 20900;
+
 static_assert(HTTPS_FIXTURE_BASE_PORT >= INTEGRATION_TEST_PORT &&
               HTTPS_FIXTURE_BASE_PORT < INTEGRATION_TEST_PORT_END,
               "HTTPS fixture ports must be in the integration-test range");
 static_assert(THREAD_SAFETY_TEST_PORT >= INTEGRATION_TEST_PORT_END,
               "thread-safety-test ports overlap integration-test ports");
+static_assert(PARSE_MEMORY_TEST_PORT >= THREAD_SAFETY_TEST_PORT + 10,
+              "parse-memory-test ports overlap thread-safety-test ports");
 
 } // namespace iqxmlrpc_test
 
