@@ -288,6 +288,13 @@ Look into ChangeLog file for full list of changes.
       again on the closed socket (or on the file that now had its number)
       and then used a full CPU core forever; the timeout did not stop it.
       Now the calls of a keep-alive client share one tunnel.
+    * When a client or server connection waits on a socket that is no
+      longer open (for example, one that other code closed by mistake),
+      the call now fails: with iqnet::network_error over HTTP, and with
+      iqnet::ssl::exception over HTTPS. Before, the event loop
+      ignored the event that poll() reported for it and polled again at
+      once, forever: it used a full CPU core, and the client timeout did
+      not stop it.
 
   New Features:
     * The maximum XML nesting depth can now be set: with
