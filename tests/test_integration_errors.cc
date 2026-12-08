@@ -203,6 +203,41 @@ BOOST_AUTO_TEST_CASE(failed_connect_does_not_leak_socket)
     BOOST_CHECK_EQUAL(lowest_free_fd(), before);
 }
 
+// A connection whose post_connect() throws must be deleted, with its socket.
+// A host name over 255 bytes makes SSL_set_tlsext_host_name() fail there,
+// after Connector::create_connection() has made the connection.
+BOOST_FIXTURE_TEST_CASE(failed_tls_setup_does_not_leak_socket, HttpsIntegrationFixture)
+{
+    BOOST_REQUIRE(setup_ssl_context());
+
+    // A listener that never accepts: the kernel completes each TCP connect,
+    // and no server thread opens descriptors that the count below would see.
+    const Inet_addr addr("127.0.0.1", HTTPS_FIXTURE_BASE_PORT + 232);
+    Socket listener;
+    // ~Socket() does not close it; close it also when the test stops early.
+    struct Close_on_exit {
+        Socket& s;
+        ~Close_on_exit() { s.close(); }
+    } close_listener{listener};
+    listener.bind(addr);
+    listener.listen(8);
+
+    Client<Https_client_connection> client(addr);
+    client.set_timeout(5);
+    client.set_expected_hostname(std::string(256, 'a'));
+
+    // The error must come from post_connect(), not from an earlier check.
+    const auto failed_in_sni = [](const iqnet::ssl::exception& e) {
+        return std::string(e.what()).find("SNI") != std::string::npos;
+    };
+    const int before = lowest_free_fd();
+    for (int i = 0; i < 3; ++i) {
+        BOOST_CHECK_EXCEPTION(client.execute("echo", Value("x")),
+                              iqnet::ssl::exception, failed_in_sni);
+    }
+    BOOST_CHECK_EQUAL(lowest_free_fd(), before);
+}
+
 // Test HTTP client timeout exception type
 // Covers http_client.cc line 34: Client_timeout exception path
 // Note: We don't actually trigger a timeout here to avoid server memory leaks

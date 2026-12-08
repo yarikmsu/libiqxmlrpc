@@ -270,10 +270,15 @@ Look into ChangeLog file for full list of changes.
       address is now an error too; before, a shorter one left part of the
       address zero.
     * A client no longer leaks a socket when a connection attempt fails at
-      once: when the host lookup fails, or when connect() reports an error
-      right away (for example "Network is unreachable"). Before, each such
-      call left one descriptor open, so a program that kept trying could
-      run out of descriptors ("Too many open files").
+      once: when the host lookup fails, when connect() reports an error
+      right away (for example "Network is unreachable"), or when an HTTPS
+      client fails to set up TLS before the handshake (for example, with a
+      host name longer than 255 bytes given to set_expected_hostname()).
+      Before, each such call left one descriptor open (and, for HTTPS, the
+      connection object), so a program that kept trying could run out of
+      descriptors ("Too many open files"). The HTTPS part of the fix is in
+      a header (iqnet::Connector), so a program must be recompiled to get
+      it.
     * Through an HTTPS proxy, the client now closes its socket once.
       Before, the TLS connection over the tunnel closed it at the end of
       each call, and the proxy connection closed the same number again
