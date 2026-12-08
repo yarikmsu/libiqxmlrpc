@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <memory>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sstream>
@@ -1383,6 +1384,138 @@ BOOST_FIXTURE_TEST_CASE(https_serves_connection_after_idle_close, HttpsIntegrati
   client->set_timeout(5);
   BOOST_CHECK_EQUAL(client->execute("echo", Value("second")).value().get_string(),
                     "second");
+}
+
+// When the server closes a keep-alive connection, the next call must
+// fail with network_error, as over HTTP. Before, the client ended the TLS
+// shutdown and removed its handler from its reactor, whose next
+// handle_events() then returned false, as on a timeout: the call threw
+// Client_timeout at once, and a caller that retried on network errors
+// did not retry.
+BOOST_FIXTURE_TEST_CASE(https_keep_alive_peer_close_is_network_error, HttpsIntegrationFixture)
+{
+  BOOST_REQUIRE(setup_ssl_context());
+  Scoped_sigpipe_ignore no_sigpipe;
+  start_server(753);
+  server_->set_idle_timeout(std::chrono::milliseconds(50));
+
+  auto client = create_client();
+  client->set_keep_alive(true);
+  client->set_timeout(5);
+  BOOST_REQUIRE_EQUAL(client->execute("echo", Value("first")).value().get_string(),
+                      "first");
+
+  // The server checks idle connections after each pass of its loop, which
+  // waits up to about a second; interrupt() starts a pass at once.
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  server_->interrupt();
+  std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+
+  BOOST_CHECK_THROW(client->execute("echo", Value("second")), iqnet::network_error);
+  // The failed call dropped the connection, so the next one connects again.
+  BOOST_CHECK_EQUAL(client->execute("echo", Value("third")).value().get_string(),
+                    "third");
+}
+
+namespace {
+
+// A TLS client whose server closes the socket after the handshake,
+// without close_notify.
+struct Ssl_free {
+  void operator()(SSL* ssl) const { SSL_free(ssl); }
+};
+struct Ssl_ctx_free {
+  void operator()(SSL_CTX* ctx) const { SSL_CTX_free(ctx); }
+};
+
+// Closes the descriptor when it goes out of scope.
+struct Fd_holder {
+  int fd = -1;
+  Fd_holder() = default;
+  ~Fd_holder() { if (fd >= 0) ::close(fd); }
+  Fd_holder(const Fd_holder&) = delete;
+  Fd_holder& operator=(const Fd_holder&) = delete;
+};
+
+// A TLS client whose server closes the socket after the handshake,
+// without close_notify. The members free themselves, so a failed
+// BOOST_REQUIRE in the constructor leaks nothing.
+class Eof_tls_pair {
+  Fd_holder client_fd_;
+  std::unique_ptr<SSL_CTX, Ssl_ctx_free> client_ctx_;
+  std::unique_ptr<SSL, Ssl_free> client_;
+
+public:
+  explicit Eof_tls_pair(SSL_CTX* server_ctx):
+    client_fd_(), client_ctx_(SSL_CTX_new(TLS_client_method())), client_()
+  {
+    int sv[2] = { -1, -1 };
+    BOOST_REQUIRE_EQUAL(::socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+    Fd_holder server_fd;
+    server_fd.fd = sv[0];
+    client_fd_.fd = sv[1];
+
+    std::unique_ptr<SSL, Ssl_free> server(SSL_new(server_ctx));
+    BOOST_REQUIRE(server && client_ctx_);
+    client_.reset(SSL_new(client_ctx_.get()));
+    BOOST_REQUIRE(client_);
+    SSL_set_fd(server.get(), server_fd.fd);
+    SSL_set_fd(client_.get(), client_fd_.fd);
+
+    SSL* const server_ssl = server.get();
+    std::thread accept_thread([server_ssl] { (void)SSL_accept(server_ssl); });
+    const int connected = SSL_connect(client_.get());
+    if (connected != 1)
+      ::shutdown(client_fd_.fd, SHUT_RDWR);  // so that SSL_accept() returns
+    accept_thread.join();
+    BOOST_REQUIRE_EQUAL(connected, 1);
+    // server_fd closes here, without close_notify.
+  }
+
+  Eof_tls_pair(const Eof_tls_pair&) = delete;
+  Eof_tls_pair& operator=(const Eof_tls_pair&) = delete;
+
+  SSL* ssl() const { return client_.get(); }
+
+  int read()
+  {
+    char buf[64];
+    ERR_clear_error();
+    return SSL_read(client_.get(), buf, sizeof(buf));
+  }
+};
+
+} // namespace
+
+// An EOF without close_notify means that the peer closed the connection.
+// OpenSSL 1.1 reports it as SSL_ERROR_SYSCALL with ret 0. OpenSSL 3.0 and
+// later report SSL_ERROR_SSL with the reason
+// SSL_R_UNEXPECTED_EOF_WHILE_READING, which the wrappers took for a TLS
+// error. They must report a close on every version, and leave no entry
+// in the error queue.
+BOOST_FIXTURE_TEST_CASE(ssl_eof_without_close_notify_is_connection_close,
+                        HttpsIntegrationFixture)
+{
+  BOOST_REQUIRE(setup_ssl_context());
+  // OpenSSL 3 sends an alert on the closed socket.
+  Scoped_sigpipe_ignore no_sigpipe;
+  {
+    Eof_tls_pair pair(get_context()->context());
+    const int ret = pair.read();
+    bool clean_close = true;
+    BOOST_CHECK(iqnet::ssl::check_io_result(pair.ssl(), ret, clean_close) ==
+                iqnet::ssl::SslIoResult::CONNECTION_CLOSE);
+    BOOST_CHECK(!clean_close);
+    BOOST_CHECK_EQUAL(ERR_peek_error(), 0UL);
+  }
+  {
+    Eof_tls_pair pair(get_context()->context());
+    const int ret = pair.read();
+    BOOST_CHECK_THROW(iqnet::ssl::throw_io_exception(pair.ssl(), ret),
+                      iqnet::ssl::connection_close);
+    BOOST_CHECK_EQUAL(ERR_peek_error(), 0UL);
+  }
+  ERR_clear_error();
 }
 
 // A client that sends a body over the size limit must get the 413, not a

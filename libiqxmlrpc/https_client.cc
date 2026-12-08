@@ -176,7 +176,8 @@ Https_client_connection::Https_client_connection( const iqnet::Socket& s, bool n
   reactor( new Reactor<Null_lock> ),
   resp_packet(),
   out_str(),
-  established(false)
+  established(false),
+  closed(false)
 {
   iqnet::ssl::Reaction_connection::sock.set_non_blocking( nb );
 }
@@ -198,7 +199,13 @@ std::unique_ptr<http::Packet> Https_client_connection::do_process_session( const
 
   do {
     int to = opts().timeout() >= 0 ? opts().timeout() * 1000 : -1;
-    if( !reactor->handle_events(to) )
+    const bool got_event = reactor->handle_events(to);
+    // When the peer closes the connection, the TLS layer ends it and the
+    // reactor calls finish(). With no handler left, handle_events()
+    // returns false, as on a timeout, so check this first.
+    if( closed )
+      throw iqnet::network_error( "Connection closed by peer.", false );
+    if( !got_event )
       throw Client_timeout();
   }
   while( !resp_packet );
