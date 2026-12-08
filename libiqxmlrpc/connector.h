@@ -6,6 +6,7 @@
 
 #include "client_conn.h"
 
+#include <memory>
 #include <string>
 
 namespace iqnet {
@@ -32,6 +33,10 @@ private:
   create_connection(const Socket&) = 0;
 };
 
+//! Makes client connections of Conn_type over a connected socket.
+/*! When post_connect() throws, the connector deletes the connection, and
+    its destructor closes the socket; post_connect() must undo its own
+    registrations (for example, with a shared reactor) before it throws. */
 template <class Conn_type>
 class Connector: public Connector_base {
 public:
@@ -44,11 +49,13 @@ private:
   iqxmlrpc::Client_connection*
   create_connection(const Socket& s) override
   {
-    auto* c = new Conn_type( s, true );
+    // If post_connect() throws (for example, the TLS setup fails), the
+    // connection is deleted, and its destructor closes the socket.
+    auto c = std::make_unique<Conn_type>( s, true );
     if (!expected_hostname().empty())
       c->set_ssl_expected_hostname(expected_hostname());
     c->post_connect();
-    return c;
+    return c.release();
   }
 };
 
