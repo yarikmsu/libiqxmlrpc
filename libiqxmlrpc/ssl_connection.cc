@@ -194,8 +194,12 @@ void ssl::Connection::ssl_accept()
 void ssl::Connection::prepare_hostname_for_connect()
 {
   if (!expected_hostname_.empty()) {
-    if (!SSL_set_tlsext_host_name(ssl, expected_hostname_.c_str()))
+    if (!SSL_set_tlsext_host_name(ssl, expected_hostname_.c_str())) {
+      // The exception has its own text: drop the reason that OpenSSL
+      // queued, so that later code on this thread does not report it.
+      ERR_clear_error();
       throw ssl::exception("Failed to set SNI hostname");
+    }
     if (ssl_ctx->hostname_verification_enabled()) {
       X509_VERIFY_PARAM* param = SSL_get0_param(ssl);
       if (!param)

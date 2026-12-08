@@ -1072,6 +1072,41 @@ BOOST_FIXTURE_TEST_CASE(ssl_try_accept_survives_stale_error_queue,
   ERR_clear_error();
 }
 
+// SNI allows at most 255 bytes, so SSL_set_tlsext_host_name() fails and
+// queues an OpenSSL error. The call throws an exception with its own
+// text, so it must take that entry off the caller's error queue. Left
+// there, it would be reported by the next code on this thread that reads
+// the queue, for example ssl::exception() for an unrelated failure.
+BOOST_FIXTURE_TEST_CASE(failed_sni_setup_leaves_error_queue_empty,
+                        HttpsIntegrationFixture)
+{
+  BOOST_REQUIRE(setup_ssl_context());
+  start_server(754);
+  const std::string too_long(256, 'a');
+
+  // The client's own expected host name (ssl::Connection).
+  {
+    auto client = create_client();
+    client->set_timeout(5);
+    client->set_expected_hostname(too_long);
+    ERR_clear_error();
+    BOOST_CHECK_THROW(client->execute("echo", Value("x")), iqnet::ssl::exception);
+    BOOST_CHECK_EQUAL(ERR_peek_error(), 0UL);
+  }
+
+  // The name shared through the context (Ctx::prepare_sni()).
+  {
+    get_context()->set_expected_hostname(too_long);
+    auto client = create_client();
+    client->set_timeout(5);
+    ERR_clear_error();
+    BOOST_CHECK_THROW(client->execute("echo", Value("x")), iqnet::ssl::exception);
+    BOOST_CHECK_EQUAL(ERR_peek_error(), 0UL);
+    get_context()->set_expected_hostname("");
+  }
+  ERR_clear_error();
+}
+
 // End-to-end guard: a method handler that pollutes the per-thread OpenSSL
 // error queue must not break subsequent SSL I/O on that thread. Under
 // Serial_executor_factory the method runs inline on the reactor thread,

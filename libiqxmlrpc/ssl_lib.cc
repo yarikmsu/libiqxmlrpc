@@ -375,8 +375,11 @@ Ctx::prepare_sni(SSL* ssl)
   // This tells the server which hostname we're connecting to, enabling:
   // - Virtual hosting (multiple sites on one IP)
   // - Correct certificate selection on the server side
-  if (!SSL_set_tlsext_host_name(ssl, impl_->expected_hostname.c_str()))
+  if (!SSL_set_tlsext_host_name(ssl, impl_->expected_hostname.c_str())) {
+    // As in ssl::Connection::prepare_hostname_for_connect().
+    ERR_clear_error();
     throw ssl::exception("Failed to set SNI hostname");
+  }
 }
 
 // ----------------------------------------------------------------------------

@@ -303,6 +303,11 @@ Look into ChangeLog file for full list of changes.
       connection without close_notify now counts as a closed connection,
       as with OpenSSL 1.1, so the HTTPS server no longer logs such a
       client as an SSL error.
+    * An HTTPS client call that fails because the expected host name is
+      too long for SNI (over 255 bytes) no longer leaves an entry in the
+      thread's OpenSSL error queue. Later code on that thread that reads
+      the queue, such as another library's error report, could report
+      that entry instead of its own error.
 
   New Features:
     * The maximum XML nesting depth can now be set: with
