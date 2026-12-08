@@ -269,6 +269,11 @@ Look into ChangeLog file for full list of changes.
       use waited forever instead. A lookup result that is not a 4-byte IPv4
       address is now an error too; before, a shorter one left part of the
       address zero.
+    * A client no longer leaks a socket when a connection attempt fails at
+      once: when the host lookup fails, or when connect() reports an error
+      right away (for example "Network is unreachable"). Before, each such
+      call left one descriptor open, so a program that kept trying could
+      run out of descriptors ("Too many open files").
 
   New Features:
     * The maximum XML nesting depth can now be set: with

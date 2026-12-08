@@ -53,7 +53,19 @@ Connector_base::connect(int timeout)
 {
   Reactor<Null_lock> reactor;
   Connect_processor connector(reactor);
-  bool done = connector.sock.connect( peer_addr );
+
+  // ~Socket() does not close the descriptor, so close it here when the host
+  // lookup or ::connect() fails at once. Without this, every failed call leaks
+  // one descriptor. Only this call is wrapped: handle_output() closes the
+  // socket itself before it throws, and a second close() could close a
+  // descriptor number that another thread has opened since.
+  bool done = false;
+  try {
+    done = connector.sock.connect( peer_addr );
+  } catch (...) {
+    connector.sock.close();
+    throw;
+  }
 
   if (done)
     return create_connection( connector.sock );
