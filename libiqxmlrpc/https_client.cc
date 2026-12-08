@@ -91,8 +91,8 @@ void Https_proxy_client_connection::start_tls()
   // The TLS connection takes over the socket: once its iqnet::Connection
   // base is built, its ~Connection() closes it, also when the code below
   // throws. Forget it here, so that our own ~Connection() does not close the
-  // same number again later, when it may belong to another file. If the
-  // object cannot be built at all (std::bad_alloc), the descriptor leaks.
+  // same number again later, when it may belong to another file. Only if
+  // new cannot allocate the object itself does the descriptor leak.
   const iqnet::Socket tunnel = sock;
   sock.release();
 

@@ -57,8 +57,18 @@ std::unique_ptr<http::Request_header> make_request_header(
 
 Client_connection::Client_connection():
   preader(),
-  read_buf_(65536, '\0')
+  read_buf_()
 {
+}
+
+// Not in the constructor: Client_connection is the first base of the
+// client connections, so it is built before their iqnet::Connection base
+// takes the socket. A std::bad_alloc there left the socket with no owner.
+char* Client_connection::read_buf()
+{
+  if( read_buf_.empty() )
+    read_buf_.resize( read_buf_capacity );
+  return read_buf_.data();
 }
 
 Client_connection::~Client_connection() = default;
