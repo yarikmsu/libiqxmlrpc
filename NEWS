@@ -252,6 +252,12 @@ Look into ChangeLog file for full list of changes.
       and failed when the rest of the response had not arrived yet. This
       happened more often on a busy machine or a slow network. The HTTPS
       client was not affected.
+    * On macOS, iqnet::Inet_addr no longer reads the address of a host
+      lookup from an unaligned position, which is undefined behavior. In a
+      program built with -fsanitize=undefined, UBSan reported "load of
+      misaligned address" for every client and every server. Numeric hosts
+      such as "127.0.0.1" were affected too. With -fno-sanitize-recover,
+      the program stopped there.
 
   New Features:
     * The maximum XML nesting depth can now be set: with

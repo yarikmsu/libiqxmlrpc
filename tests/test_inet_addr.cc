@@ -142,6 +142,18 @@ BOOST_AUTO_TEST_CASE(get_sockaddr_with_localhost)
     BOOST_CHECK_EQUAL(sa->sin_family, PF_INET);
 }
 
+// Checks the address bytes copied from the lookup result, not only the port.
+// On macOS that result's address list sits at an unaligned address.
+// Any 127.x.x.x passes: some hosts map localhost to another loopback address.
+BOOST_AUTO_TEST_CASE(get_sockaddr_resolves_host_name)
+{
+    Inet_addr addr("localhost", 80);
+    const struct sockaddr_in* sa = addr.get_sockaddr();
+    BOOST_REQUIRE(sa != nullptr);
+    BOOST_CHECK_EQUAL(ntohs(sa->sin_port), 80);
+    BOOST_CHECK_EQUAL(ntohl(sa->sin_addr.s_addr) >> 24, INADDR_LOOPBACK >> 24);
+}
+
 BOOST_AUTO_TEST_CASE(get_sockaddr_from_existing_sockaddr)
 {
     struct sockaddr_in original;

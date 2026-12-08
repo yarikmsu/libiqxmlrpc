@@ -135,7 +135,17 @@ Inet_addr::Impl::init_sockaddr() const
         static_cast<size_t>(hent->h_length) > sizeof(struct in_addr)) {
       throw network_error("Invalid address length from DNS lookup", false);
     }
-    memcpy( static_cast<void*>(&(sa->sin_addr)), static_cast<const void*>(hent->h_addr), hent->h_length );
+    // Read the first list entry with memcpy: macOS returns h_addr_list at
+    // an unaligned address, so loading it as a char* is undefined behavior.
+    // Keep the void* casts: without them Clang treats the source as an
+    // aligned char**, and UBSan reports the memcpy as well. They are
+    // reinterpret_casts because clang-tidy 18 flags a static_cast here.
+    const char* first_addr = nullptr;
+    memcpy( reinterpret_cast<void*>(&first_addr), reinterpret_cast<const void*>(hent->h_addr_list), sizeof(first_addr) );
+    if (!first_addr) {
+      throw network_error("No address from DNS lookup", false);
+    }
+    memcpy( static_cast<void*>(&(sa->sin_addr)), static_cast<const void*>(first_addr), hent->h_length );
   }
 }
 
