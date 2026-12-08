@@ -48,6 +48,19 @@ public:
   void shutdown();
   void close();
 
+  //! Forgets the handler without closing it, and returns it. Use it when
+  //! another object has taken over the socket and will close it.
+  Handler release()
+  {
+    const Handler h = sock;
+#ifdef _WINDOWS
+    sock = INVALID_SOCKET;
+#else
+    sock = -1;
+#endif
+    return h;
+  }
+
   //! \note Does not disable non-blocking mode under UNIX.
   void set_non_blocking( bool );
 

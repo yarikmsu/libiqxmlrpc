@@ -66,6 +66,9 @@ void Socket::shutdown()
 
 void Socket::close()
 {
+  if (!is_valid())
+    return;
+
 #ifdef WIN32
   closesocket(sock);
 #else

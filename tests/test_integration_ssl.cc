@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include "libiqxmlrpc/libiqxmlrpc.h"
+#include "libiqxmlrpc/client_opts.h"
 #include "libiqxmlrpc/https_server.h"
 #include "libiqxmlrpc/https_client.h"
 #include "libiqxmlrpc/ssl_connection.h"
@@ -591,8 +592,9 @@ BOOST_FIXTURE_TEST_CASE(https_per_conn_mismatched_hostname_sni_only_succeeds, Ht
 // Test: Proxy path exercises Https_proxy_client_connection::set_ssl_expected_hostname()
 // override via Client::get_connection() → Connector::create_connection().
 // Note: Only the hostname storage on the proxy object is exercised here;
-// the internal forwarding in do_process_session() is NOT reached because
-// the CONNECT tunnel fails (HTTPS server rejects plain-text CONNECT data).
+// the forwarding in start_tls() is NOT reached because the CONNECT tunnel
+// fails (HTTPS server rejects plain-text CONNECT data).
+// https_proxy_forwards_expected_hostname covers the forwarding.
 BOOST_FIXTURE_TEST_CASE(https_proxy_hostname_forwarding, HttpsIntegrationFixture)
 {
   BOOST_REQUIRE_MESSAGE(setup_ssl_context(),
@@ -613,6 +615,287 @@ BOOST_FIXTURE_TEST_CASE(https_proxy_hostname_forwarding, HttpsIntegrationFixture
   BOOST_CHECK_THROW(
     client->execute("echo", Value("proxy test")),
     std::exception);
+}
+
+namespace {
+
+#ifdef MSG_NOSIGNAL
+constexpr int kRelaySendFlags = MSG_NOSIGNAL;
+#else
+constexpr int kRelaySendFlags = 0;
+#endif
+
+bool fd_is_open(int fd)
+{
+  return ::fcntl(fd, F_GETFD) != -1;
+}
+
+int lowest_free_fd()
+{
+  const int fd = ::open("/dev/null", O_RDONLY);
+  BOOST_REQUIRE(fd >= 0);
+  ::close(fd);
+  return fd;
+}
+
+// A minimal HTTPS proxy. It answers a CONNECT with 200, then copies bytes
+// both ways between the client and the HTTPS server on target_port, so the
+// TLS handshake goes through the tunnel. It serves one client at a time.
+class ConnectRelay {
+public:
+  ConnectRelay(int listen_port, int target_port):
+    target_port_(target_port),
+    thread_()
+  {
+    listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    BOOST_REQUIRE(listen_fd_ >= 0);
+    int on = 1;
+    (void)::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    sockaddr_in addr = loopback(listen_port);
+    const bool listening =
+      ::bind(listen_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0 &&
+      ::listen(listen_fd_, 4) == 0;
+    // A throwing constructor gets no destructor call, so close it here.
+    if (!listening)
+      ::close(listen_fd_);
+    BOOST_REQUIRE_MESSAGE(listening, "relay cannot listen on port " << listen_port);
+    thread_ = std::thread([this] { run(); });
+  }
+
+  ~ConnectRelay()
+  {
+    stop_ = true;
+    thread_.join();
+    ::close(listen_fd_);
+  }
+
+  ConnectRelay(const ConnectRelay&) = delete;
+  ConnectRelay& operator=(const ConnectRelay&) = delete;
+
+  int connects() const { return connects_; }
+
+private:
+  static sockaddr_in loopback(int port)
+  {
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(static_cast<uint16_t>(port));
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    return addr;
+  }
+
+  static void no_sigpipe(int fd)
+  {
+#ifdef SO_NOSIGPIPE
+    int on = 1;
+    (void)::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+#else
+    (void)fd;
+#endif
+  }
+
+  static bool send_all(int fd, const char* data, size_t len)
+  {
+    while (len > 0) {
+      const ssize_t n = ::send(fd, data, len, kRelaySendFlags);
+      if (n <= 0)
+        return false;
+      data += n;
+      len -= static_cast<size_t>(n);
+    }
+    return true;
+  }
+
+  // Waits up to 100 ms, so that the loops can see stop_.
+  static bool readable(int fd)
+  {
+    pollfd p{fd, POLLIN, 0};
+    return ::poll(&p, 1, 100) > 0;
+  }
+
+  void run()
+  {
+    while (!stop_) {
+      if (!readable(listen_fd_))
+        continue;
+      const int client = ::accept(listen_fd_, nullptr, nullptr);
+      if (client < 0)
+        continue;
+      no_sigpipe(client);
+      serve(client);
+      ::close(client);
+    }
+  }
+
+  void serve(int client)
+  {
+    std::string head;
+    char buf[4096];
+    while (head.find("\r\n\r\n") == std::string::npos) {
+      if (stop_)
+        return;
+      if (!readable(client))
+        continue;
+      const ssize_t n = ::recv(client, buf, sizeof(buf), 0);
+      if (n <= 0)
+        return;
+      head.append(buf, static_cast<size_t>(n));
+    }
+    if (head.compare(0, 8, "CONNECT ") != 0)
+      return;
+    ++connects_;
+
+    const int server = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (server < 0)
+      return;
+    no_sigpipe(server);
+    sockaddr_in addr = loopback(target_port_);
+    const char ok[] = "HTTP/1.0 200 Connection established\r\n\r\n";
+    if (::connect(server, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0 &&
+        send_all(client, ok, sizeof(ok) - 1))
+      copy_both_ways(client, server);
+    ::close(server);
+  }
+
+  void copy_both_ways(int a, int b)
+  {
+    char buf[16384];
+    pollfd fds[2] = {{a, POLLIN, 0}, {b, POLLIN, 0}};
+    while (!stop_) {
+      if (::poll(fds, 2, 100) <= 0)
+        continue;
+      for (int i = 0; i < 2; ++i) {
+        if (!(fds[i].revents & (POLLIN | POLLHUP | POLLERR)))
+          continue;
+        const ssize_t n = ::recv(fds[i].fd, buf, sizeof(buf), 0);
+        if (n <= 0 || !send_all(fds[1 - i].fd, buf, static_cast<size_t>(n)))
+          return;
+      }
+    }
+  }
+
+  int listen_fd_ = -1;
+  int target_port_;
+  std::atomic<bool> stop_{false};
+  std::atomic<int> connects_{0};
+  std::thread thread_;
+};
+
+} // namespace
+
+// With keep-alive, the calls through an HTTPS proxy must share one tunnel.
+// Before, the TLS connection over the tunnel lived only for one call and
+// closed the socket at its end, so the next call sent CONNECT again on a
+// closed descriptor. poll() then reported POLLNVAL, which the reactor does
+// not handle, so the call spun at 100% CPU and never returned. The timeout
+// makes such a regression fail with this test's name.
+BOOST_FIXTURE_TEST_CASE(https_proxy_keep_alive_reuses_tunnel, HttpsIntegrationFixture,
+                        * boost::unit_test::timeout(30))
+{
+  BOOST_REQUIRE_MESSAGE(setup_ssl_context(),
+    "Failed to set up SSL context with embedded certificates");
+
+  start_server(227);
+  ConnectRelay relay(port() + 1, port());
+
+  auto client = create_client();
+  client->set_keep_alive(true);
+  client->set_timeout(5);
+  client->set_proxy(iqnet::Inet_addr("127.0.0.1", port() + 1));
+
+  for (int i = 0; i < 2; ++i) {
+    Response r = client->execute("echo", Value("via proxy"));
+    BOOST_CHECK_EQUAL(r.value().get_string(), "via proxy");
+  }
+  BOOST_CHECK_EQUAL(relay.connects(), 1);
+}
+
+// The HTTPS proxy connection must close its socket once, when it is
+// destroyed. Before, the TLS connection over the tunnel closed it at the end
+// of each call, and the proxy connection closed the same number again later.
+// By then that number could belong to another file, which was closed.
+BOOST_FIXTURE_TEST_CASE(https_proxy_closes_socket_once, HttpsIntegrationFixture)
+{
+  BOOST_REQUIRE_MESSAGE(setup_ssl_context(),
+    "Failed to set up SSL context with embedded certificates");
+
+  start_server(229);
+  ConnectRelay relay(port() + 1, port());
+
+  auto client = create_client();
+  // Keep-alive keeps the proxy connection alive after the call.
+  client->set_keep_alive(true);
+  client->set_timeout(5);
+  client->set_proxy(iqnet::Inet_addr("127.0.0.1", port() + 1));
+
+  // The client socket gets the lowest free number.
+  const int client_fd = lowest_free_fd();
+  Response r = client->execute("echo", Value("via proxy"));
+  BOOST_CHECK_EQUAL(r.value().get_string(), "via proxy");
+
+  // If the call has already closed the client socket, this file gets its number.
+  const int other_fd = ::open("/dev/null", O_RDONLY);
+  BOOST_REQUIRE(other_fd >= 0);
+
+  client.reset();
+
+  BOOST_CHECK_MESSAGE(fd_is_open(other_fd), "an unrelated descriptor was closed");
+  ::close(other_fd);
+  BOOST_CHECK_MESSAGE(!fd_is_open(client_fd), "the client socket was not closed");
+}
+
+// A failed TLS setup over the tunnel closes the socket (the TLS connection
+// owned it). A later call on the same proxy connection must throw at once.
+// Before, it sent CONNECT on descriptor -1, which poll() ignores: the call
+// waited for the whole timeout, or forever with a negative timeout.
+BOOST_FIXTURE_TEST_CASE(https_proxy_call_after_failed_tls_setup_throws, HttpsIntegrationFixture)
+{
+  BOOST_REQUIRE_MESSAGE(setup_ssl_context(),
+    "Failed to set up SSL context with embedded certificates");
+
+  start_server(233);
+  ConnectRelay relay(port() + 1, port());
+
+  Socket sock;
+  sock.connect(Inet_addr("127.0.0.1", port() + 1));
+  Client_options opts(Inet_addr("127.0.0.1", port()), "/RPC", "");
+  opts.set_timeout(2);
+
+  // conn owns the socket from here.
+  Https_proxy_client_connection conn(sock, false);
+  conn.set_options(opts);
+  // SNI allows at most 255 bytes, so post_connect() fails.
+  conn.set_ssl_expected_hostname(std::string(256, 'a'));
+
+  const Request req("echo", Param_list());
+  BOOST_CHECK_THROW(conn.process_session(req), iqnet::ssl::exception);
+  BOOST_CHECK_THROW(conn.process_session(req), iqnet::network_error);
+}
+
+// The expected host name must reach the TLS connection over the tunnel.
+// A name that does not match the certificate (DNS:localhost) must fail the
+// call, so the test fails if start_tls() stops passing the name on.
+BOOST_FIXTURE_TEST_CASE(https_proxy_forwards_expected_hostname, HttpsIntegrationFixture)
+{
+  BOOST_REQUIRE_MESSAGE(setup_ssl_context(),
+    "Failed to set up SSL context with embedded certificates");
+
+  get_context()->set_hostname_verification(true);
+  BOOST_REQUIRE(get_context()->load_verify_locations(temp_cert_path_));
+  StrictVerifier strict_verifier;
+  get_context()->verify_server(&strict_verifier);
+
+  start_server(235);
+  ConnectRelay relay(port() + 1, port());
+
+  auto client = create_client();
+  client->set_timeout(5);
+  client->set_proxy(iqnet::Inet_addr("127.0.0.1", port() + 1));
+  client->set_expected_hostname("wrong.example.com");
+
+  BOOST_CHECK_THROW(client->execute("echo", Value("via proxy")), std::exception);
+  BOOST_CHECK_GT(strict_verifier.hostname_mismatches(), 0);
+  BOOST_CHECK_EQUAL(strict_verifier.other_errors(), 0);
 }
 
 // =============================================================================

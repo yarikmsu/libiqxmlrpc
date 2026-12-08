@@ -65,7 +65,8 @@ public:
     return execute( method, pl );
   }
 
-  //! Set address where actually connect to. <b>Tested with HTTP only.</b>
+  //! Set address where actually connect to. For HTTPS the client opens a
+  //! tunnel with CONNECT; with keep-alive, the next calls reuse the tunnel.
   void set_proxy(const iqnet::Inet_addr&);
 
   //! Set connection timeout
