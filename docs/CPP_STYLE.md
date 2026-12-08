@@ -48,6 +48,10 @@ Project-specific C++ patterns for libiqxmlrpc development.
 ### Lazy initialization
 - Use `std::call_once` with `std::once_flag` for thread-safe one-time init
 - Initialize `once_flag` in constructor initializer list (`-Weffc++` requirement)
+- If the init can throw and must run again on the next call, use a mutex and
+  an "is it done" check instead (see `Inet_addr::get_sockaddr()`). With some
+  libstdc++ builds (older glibc on arm64, TSan), the next `std::call_once`
+  after a throw waits forever.
 
 ### Collections
 - Protect with `std::mutex` and `std::lock_guard`

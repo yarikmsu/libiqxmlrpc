@@ -258,6 +258,17 @@ Look into ChangeLog file for full list of changes.
       misaligned address" for every client and every server. Numeric hosts
       such as "127.0.0.1" were affected too. With -fno-sanitize-recover,
       the program stopped there.
+    * iqnet::Inet_addr now looks up the host again after a failed lookup.
+      Before, the next use of the same address got 0.0.0.0 instead of an
+      error. A client whose host lookup failed once, for example during a
+      short DNS outage, failed on every later call with a socket error,
+      even after DNS worked again. A server that tried again with the same
+      address listened on all interfaces, usually on a random port instead
+      of the configured one. On Linux on arm64 with an older glibc (such as
+      Debian 11), and in programs built with -fsanitize=thread, the next
+      use waited forever instead. A lookup result that is not a 4-byte IPv4
+      address is now an error too; before, a shorter one left part of the
+      address zero.
 
   New Features:
     * The maximum XML nesting depth can now be set: with
