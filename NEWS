@@ -274,6 +274,15 @@ Look into ChangeLog file for full list of changes.
       right away (for example "Network is unreachable"). Before, each such
       call left one descriptor open, so a program that kept trying could
       run out of descriptors ("Too many open files").
+    * Through an HTTPS proxy, the client now closes its socket once.
+      Before, the TLS connection over the tunnel closed it at the end of
+      each call, and the proxy connection closed the same number again
+      when it was deleted. A file or socket that another thread had opened
+      in between and that got this number was then closed by mistake. With
+      keep-alive, the second call through the proxy sent the CONNECT line
+      again on the closed socket (or on the file that now had its number)
+      and then used a full CPU core forever; the timeout did not stop it.
+      Now the calls of a keep-alive client share one tunnel.
 
   New Features:
     * The maximum XML nesting depth can now be set: with
@@ -390,6 +399,11 @@ Look into ChangeLog file for full list of changes.
     * iqnet::ssl::Reaction_connection has a new virtual function,
       close_notify_sent(), so a program that subclasses it must be
       recompiled. Its default closes the connection.
+    * iqxmlrpc::Https_proxy_client_connection has a new member, so a
+      program that uses Client<Https_client_connection> must be
+      recompiled. iqnet::Socket has a new function, release(), which
+      forgets the socket without closing it; Socket::close() now does
+      nothing for a socket that is not valid.
     * When a Server is destroyed, it unregisters every handler that is
       still registered with its reactor and calls the handler's finish().
       This includes handlers that a program registered itself through

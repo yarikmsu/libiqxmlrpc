@@ -53,30 +53,56 @@ Https_proxy_client_connection::Https_proxy_client_connection(
   non_blocking(nb),
   out_str(),
   out_str_offset(0),
-  expected_hostname_()
+  expected_hostname_(),
+  tls_conn_()
 {
   sock.set_non_blocking( nb );
 }
 
+Https_proxy_client_connection::~Https_proxy_client_connection() = default;
+
 std::unique_ptr<http::Packet> Https_proxy_client_connection::do_process_session( const std::string& s )
 {
-  setup_tunnel();
-  resp_packet.reset();  // Tunnel response no longer needed
+  if( !tls_conn_ )
+  {
+    // A failed start_tls() has given the socket away and closed it.
+    if( !sock.is_valid() )
+      throw iqnet::network_error( "Connection closed after a failed TLS setup.", false );
+
+    setup_tunnel();
+    resp_packet.reset();  // Tunnel response no longer needed
 
 #ifdef IQXMLRPC_TESTING
-  // Use factory if provided (for testing), otherwise create real SSL connection
-  if (ssl_factory_) {
-    return ssl_factory_(sock, non_blocking, s);
-  }
+    // Use factory if provided (for testing), otherwise create real SSL connection
+    if (ssl_factory_) {
+      return ssl_factory_(sock, non_blocking, s);
+    }
 #endif
 
-  Https_client_connection https_conn(sock, non_blocking);
-  https_conn.set_options(opts());
-  if (!expected_hostname_.empty())
-    https_conn.set_ssl_expected_hostname(expected_hostname_);
-  https_conn.post_connect();
+    start_tls();
+  }
 
-  return https_conn.do_process_session(s);
+  tls_conn_->set_options(opts());
+  return tls_conn_->do_process_session(s);
+}
+
+void Https_proxy_client_connection::start_tls()
+{
+  // The TLS connection takes over the socket: once its iqnet::Connection
+  // base is built, its ~Connection() closes it, also when the code below
+  // throws. Forget it here, so that our own ~Connection() does not close the
+  // same number again later, when it may belong to another file. If the
+  // object cannot be built at all (std::bad_alloc), the descriptor leaks.
+  const iqnet::Socket tunnel = sock;
+  sock.release();
+
+  auto conn = std::make_unique<Https_client_connection>(tunnel, non_blocking);
+  conn->set_options(opts());
+  if (!expected_hostname_.empty())
+    conn->set_ssl_expected_hostname(expected_hostname_);
+  conn->post_connect();
+
+  tls_conn_ = std::move(conn);
 }
 
 void Https_proxy_client_connection::setup_tunnel()

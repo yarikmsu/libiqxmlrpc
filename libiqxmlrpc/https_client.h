@@ -17,6 +17,8 @@
 namespace iqxmlrpc
 {
 
+class Https_client_connection;
+
 //! XML-RPC \b HTTPS PROXY client connection.
 //! DO NOT USE IT IN YOUR CODE.
 class LIBIQXMLRPC_API Https_proxy_client_connection:
@@ -38,6 +40,7 @@ public:
 #endif // IQXMLRPC_TESTING
 
   Https_proxy_client_connection( const iqnet::Socket&, bool non_block_flag );
+  ~Https_proxy_client_connection() override;
 
   Https_proxy_client_connection(const Https_proxy_client_connection&) = delete;
   Https_proxy_client_connection& operator=(const Https_proxy_client_connection&) = delete;
@@ -61,7 +64,12 @@ protected:
   size_t out_str_offset;  // Offset tracking instead of string.erase() for performance
 
 private:
+  void start_tls();
+
   std::string expected_hostname_;
+  //! TLS connection over the tunnel, made by the first call and used by
+  //! the next ones (keep-alive). Once it exists, it owns the socket.
+  std::unique_ptr<Https_client_connection> tls_conn_;
 #ifdef IQXMLRPC_TESTING
   SslConnectionFactory ssl_factory_{};  //!< Optional factory for testing
 #endif // IQXMLRPC_TESTING
