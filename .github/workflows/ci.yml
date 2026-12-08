@@ -368,7 +368,8 @@ jobs:
         # Run each unit test under Valgrind with uninitialized memory tracking
         # Using --error-exitcode=1 to fail on any Valgrind errors
         # Using -O1 optimization to reduce false positives while keeping debug info
-        # Unit tests that don't require network I/O
+        # Unit tests that need no running server. inet-addr-test sends DNS
+        # queries for a .invalid name, which never resolves (RFC 6761).
         # Excluded: integration-test, client-test, server-test, client-stress-test,
         #           socket-test, wire-compatibility-test (require running server)
         #           thread-safety-test (covered by TSan), performance-test (benchmarks)

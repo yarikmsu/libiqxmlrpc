@@ -73,7 +73,7 @@ typedef struct sockaddr_in SystemSockAddrIn;
 
 struct Inet_addr::Impl {
   mutable std::optional<SystemSockAddrIn> sa;
-  mutable std::once_flag sa_init_flag;
+  mutable std::mutex sa_mutex;
   std::string host;
   int port;
 
@@ -85,7 +85,7 @@ struct Inet_addr::Impl {
 };
 
 Inet_addr::Impl::Impl( const std::string& h, int p ):
-  sa(), sa_init_flag(), host(h), port(p)
+  sa(), sa_mutex(), host(h), port(p)
 {
   // SECURITY: Reject hostnames with control characters that could cause issues:
   // - CRLF: Could enable header injection in protocols that use this hostname
@@ -98,7 +98,7 @@ Inet_addr::Impl::Impl( const std::string& h, int p ):
 }
 
 Inet_addr::Impl::Impl( int p ):
-  sa(SystemSockAddrIn()), sa_init_flag(), host("0.0.0.0"), port(p)
+  sa(SystemSockAddrIn()), sa_mutex(), host("0.0.0.0"), port(p)
 {
   sa->sin_family = PF_INET;
   sa->sin_port = htons(port);
@@ -107,7 +107,7 @@ Inet_addr::Impl::Impl( int p ):
 
 Inet_addr::Impl::Impl( const SystemSockAddrIn& s ):
   sa(s),
-  sa_init_flag(),
+  sa_mutex(),
   host(),
   port(ntohs( sa->sin_port ))
 {
@@ -121,19 +121,20 @@ Inet_addr::Impl::Impl( const SystemSockAddrIn& s ):
 void
 Inet_addr::Impl::init_sockaddr() const
 {
-  sa = SystemSockAddrIn();
+  // Store the address in sa only after every check passes. When this throws,
+  // the next get_sockaddr() call runs it again, but only while sa is empty.
+  SystemSockAddrIn addr{};
   // cppcheck-suppress constVariablePointer
   struct hostent* hent = nullptr;
   {
     std::lock_guard<std::mutex> lock(dns_mutex());
     // NOLINTNEXTLINE(concurrency-mt-unsafe) - protected by dns_mutex()
     IQXMLRPC_GETHOSTBYNAME(host.c_str());
-    sa->sin_family = PF_INET;
-    sa->sin_port = htons(port);
-    // Validate h_length to prevent buffer overflow from malformed DNS response
-    if (hent->h_length < 0 ||
-        static_cast<size_t>(hent->h_length) > sizeof(struct in_addr)) {
-      throw network_error("Invalid address length from DNS lookup", false);
+    // The copy below reads exactly sizeof(sin_addr) bytes: a shorter entry
+    // would be read past its end, and a longer one is not an IPv4 address.
+    if (hent->h_addrtype != AF_INET ||
+        static_cast<size_t>(hent->h_length) != sizeof(addr.sin_addr)) {
+      throw network_error("Invalid address type or length from DNS lookup", false);
     }
     // Read the first list entry with memcpy: macOS returns h_addr_list at
     // an unaligned address, so loading it as a char* is undefined behavior.
@@ -141,12 +142,17 @@ Inet_addr::Impl::init_sockaddr() const
     // aligned char**, and UBSan reports the memcpy as well. They are
     // reinterpret_casts because clang-tidy 18 flags a static_cast here.
     const char* first_addr = nullptr;
-    memcpy( reinterpret_cast<void*>(&first_addr), reinterpret_cast<const void*>(hent->h_addr_list), sizeof(first_addr) );
+    if (hent->h_addr_list) {
+      memcpy( reinterpret_cast<void*>(&first_addr), reinterpret_cast<const void*>(hent->h_addr_list), sizeof(first_addr) );
+    }
     if (!first_addr) {
       throw network_error("No address from DNS lookup", false);
     }
-    memcpy( static_cast<void*>(&(sa->sin_addr)), static_cast<const void*>(first_addr), hent->h_length );
+    memcpy( static_cast<void*>(&addr.sin_addr), static_cast<const void*>(first_addr), sizeof(addr.sin_addr) );
   }
+  addr.sin_family = PF_INET;
+  addr.sin_port = htons(port);
+  sa = addr;
 }
 
 Inet_addr::Inet_addr( const std::string& host, int port ):
@@ -167,16 +173,15 @@ Inet_addr::Inet_addr( const SystemSockAddrIn& sa ):
 const SystemSockAddrIn*
 Inet_addr::get_sockaddr() const
 {
-  std::call_once(impl_->sa_init_flag, [this]() {
-    if (!impl_->sa) {
-      impl_->init_sockaddr();
-    }
-  });
-
-  if (!impl_->sa.has_value()) {
-    throw network_error("Socket address initialization failed", false);
+  // A mutex, not std::call_once: the lookup must run again after it throws,
+  // and with some libstdc++ builds (older glibc on arm64, TSan) the next
+  // std::call_once after a throw waits forever.
+  std::lock_guard<std::mutex> lock(impl_->sa_mutex);
+  if (!impl_->sa) {
+    impl_->init_sockaddr();
   }
-  // NOLINTNEXTLINE(bugprone-unchecked-optional-access) - checked above, throw on failure
+  // sa is never changed once set, so the pointer stays valid after unlock.
+  // NOLINTNEXTLINE(bugprone-unchecked-optional-access) - init_sockaddr() sets sa or throws
   return &(*impl_->sa);
 }
 

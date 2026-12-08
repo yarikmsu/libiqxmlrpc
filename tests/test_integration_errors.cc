@@ -10,6 +10,9 @@
 #include <fstream>
 #include <thread>
 
+#include <fcntl.h>
+#include <unistd.h>
+
 #include "libiqxmlrpc/libiqxmlrpc.h"
 #include "libiqxmlrpc/http_server.h"
 #include "libiqxmlrpc/http_client.h"
@@ -84,8 +87,8 @@ BOOST_AUTO_TEST_SUITE_END()
 // Network Error Path Tests - covers connector.cc, http_client.cc error paths
 //
 // These tests exercise error handling in network operations:
-//   - Client timeout (connector.cc lines 64-66)
-//   - Connection refused (connector.cc lines 35-37)
+//   - Client timeout (connector.cc lines 76-78)
+//   - Connection refused (connector.cc lines 36-38)
 //   - HTTP client timeout (http_client.cc line 34)
 //   - Connection closed by peer (http_client.cc lines 61-62)
 //   - SSL certificate/key errors (ssl_lib.cc lines 213-218)
@@ -94,7 +97,7 @@ BOOST_AUTO_TEST_SUITE_END()
 BOOST_AUTO_TEST_SUITE(network_error_tests)
 
 // Test client connection timeout
-// Covers connector.cc lines 64-66: Client_timeout exception
+// Covers connector.cc lines 76-78: Client_timeout exception
 BOOST_AUTO_TEST_CASE(client_connection_timeout)
 {
     // Connect to a non-routable IP address to trigger timeout
@@ -122,7 +125,7 @@ BOOST_AUTO_TEST_CASE(client_connection_timeout)
 }
 
 // Test connection refused error
-// Covers connector.cc lines 35-37: network_error in handle_output
+// Covers connector.cc lines 36-38: network_error in handle_output
 BOOST_AUTO_TEST_CASE(client_connection_refused)
 {
     // Connect to localhost on a port that should not have a listener
@@ -148,6 +151,56 @@ BOOST_AUTO_TEST_CASE(client_connection_refused)
         // Getting an HTTP error still proves error handling works
         BOOST_CHECK(true);
     }
+}
+
+namespace {
+// open() returns the lowest free descriptor, so this number goes up
+// when a descriptor leaks.
+int lowest_free_fd()
+{
+    int fd = ::open("/dev/null", O_RDONLY);
+    BOOST_REQUIRE(fd >= 0);
+    ::close(fd);
+    return fd;
+}
+} // namespace
+
+// A failed host lookup must not leak the socket that connect() opened.
+// Covers connector.cc: the socket is closed when Socket::connect() throws.
+BOOST_AUTO_TEST_CASE(failed_lookup_does_not_leak_socket)
+{
+    Client<Http_client_connection> client(Inet_addr("nonexistent.invalid.", 80));
+    // Some DNS servers answer unknown names. Do not wait forever then.
+    client.set_timeout(5);
+
+    // The resolver may keep files open after its first call,
+    // so count from the second call on.
+    BOOST_CHECK_THROW(client.execute("echo", Value("x")), iqnet::network_error);
+    const int before = lowest_free_fd();
+
+    for (int i = 0; i < 3; ++i) {
+        BOOST_CHECK_THROW(client.execute("echo", Value("x")), iqnet::network_error);
+    }
+
+    BOOST_CHECK_EQUAL(lowest_free_fd(), before);
+}
+
+// A ::connect() that fails at once must not leak the socket either.
+// A refused local port does not test this: the non-blocking connect returns
+// EINPROGRESS, and handle_output() closes the socket. The kernel rejects a
+// TCP connect to a multicast address at once instead (ENETUNREACH on Linux,
+// EAFNOSUPPORT on macOS), with or without a network.
+BOOST_AUTO_TEST_CASE(failed_connect_does_not_leak_socket)
+{
+    Client<Http_client_connection> client(Inet_addr("224.0.0.1", 80));
+    // Client_timeout is not a network_error, so a wait fails the checks below.
+    client.set_timeout(5);
+
+    const int before = lowest_free_fd();
+    for (int i = 0; i < 3; ++i) {
+        BOOST_CHECK_THROW(client.execute("echo", Value("x")), iqnet::network_error);
+    }
+    BOOST_CHECK_EQUAL(lowest_free_fd(), before);
 }
 
 // Test HTTP client timeout exception type

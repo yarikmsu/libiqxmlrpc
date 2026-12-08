@@ -140,6 +140,7 @@ BOOST_AUTO_TEST_CASE(get_sockaddr_with_localhost)
     BOOST_REQUIRE(sa != nullptr);
     BOOST_CHECK_EQUAL(ntohs(sa->sin_port), 80);
     BOOST_CHECK_EQUAL(sa->sin_family, PF_INET);
+    BOOST_CHECK_EQUAL(ntohl(sa->sin_addr.s_addr), INADDR_LOOPBACK);
 }
 
 // Checks the address bytes copied from the lookup result, not only the port.
@@ -152,6 +153,17 @@ BOOST_AUTO_TEST_CASE(get_sockaddr_resolves_host_name)
     BOOST_REQUIRE(sa != nullptr);
     BOOST_CHECK_EQUAL(ntohs(sa->sin_port), 80);
     BOOST_CHECK_EQUAL(ntohl(sa->sin_addr.s_addr) >> 24, INADDR_LOOPBACK >> 24);
+}
+
+// The next call after a failed lookup must look up the host again, so the
+// failed try must leave no address behind.
+// The .invalid top-level domain never resolves (RFC 6761). The trailing dot
+// stops the resolver from adding a search domain to the name.
+BOOST_AUTO_TEST_CASE(get_sockaddr_retry_after_failed_lookup_throws)
+{
+    Inet_addr addr("nonexistent.invalid.", 80);
+    BOOST_CHECK_THROW(addr.get_sockaddr(), network_error);
+    BOOST_CHECK_THROW(addr.get_sockaddr(), network_error);
 }
 
 BOOST_AUTO_TEST_CASE(get_sockaddr_from_existing_sockaddr)
