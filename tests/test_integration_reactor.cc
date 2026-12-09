@@ -5,6 +5,8 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <unistd.h>
+
 #include <atomic>
 #include <thread>
 #include <vector>
@@ -12,6 +14,7 @@
 #include "libiqxmlrpc/libiqxmlrpc.h"
 #include "libiqxmlrpc/http_server.h"
 #include "libiqxmlrpc/http_client.h"
+#include "libiqxmlrpc/client_opts.h"
 
 #include "methods.h"
 #include "test_common.h"
@@ -84,6 +87,30 @@ BOOST_AUTO_TEST_CASE(socket_error_operations)
     BOOST_CHECK_NO_THROW(sock.shutdown());
 
     sock.close();
+}
+
+// poll() reports a descriptor that is not open with POLLNVAL alone. The
+// reactor must pass it to the handler, whose I/O call then fails. Before,
+// the reactor dropped it: handle_events() returned at once without an
+// event, and the client loop called it again forever, so one CPU core was
+// busy and the client timeout never fired. The test timeout makes such a
+// regression fail with this test's name instead of hanging.
+BOOST_AUTO_TEST_CASE(client_call_on_closed_descriptor_throws,
+                     * boost::unit_test::timeout(30))
+{
+    Socket sock;
+    Client_options opts(Inet_addr("127.0.0.1", 1), "/RPC", "");
+    opts.set_timeout(2);
+
+    // conn owns the socket from here.
+    Http_client_connection conn(sock, true);
+    conn.set_options(opts);
+    // Close the descriptor behind conn's back, as a bug elsewhere would.
+    // Nothing opens a file before ~Connection() closes the number again.
+    ::close(sock.get_handler());
+
+    BOOST_CHECK_THROW(conn.process_session(Request("echo", Param_list())),
+                      iqnet::network_error);
 }
 
 // Test Inet_addr edge cases

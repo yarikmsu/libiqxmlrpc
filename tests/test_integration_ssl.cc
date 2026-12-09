@@ -1176,6 +1176,30 @@ BOOST_FIXTURE_TEST_CASE(https_shutdown_survives_poisoned_queue,
   BOOST_CHECK_EQUAL(r2.value().get_string(), "y");
 }
 
+// HTTPS variant of reactor_error_tests/client_call_on_closed_descriptor_throws.
+// The TLS layer turns the EBADF into an ssl::exception, which does not
+// derive from network_error.
+BOOST_AUTO_TEST_CASE(https_client_call_on_closed_descriptor_throws,
+                     * boost::unit_test::timeout(30))
+{
+  SslContextGuard guard(iqnet::ssl::Ctx::client_only());
+
+  Socket sock;
+  Client_options opts(Inet_addr("127.0.0.1", 1), "/RPC", "");
+  opts.set_timeout(2);
+
+  // conn owns the socket from here.
+  Https_client_connection conn(sock, true);
+  conn.set_options(opts);
+  conn.post_connect();
+  // Close the descriptor behind conn's back, as a bug elsewhere would.
+  // Nothing opens a file before ~Connection() closes the number again.
+  ::close(sock.get_handler());
+
+  BOOST_CHECK_THROW(conn.process_session(Request("echo", Param_list())),
+                    iqnet::ssl::exception);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 //=============================================================================

@@ -72,6 +72,18 @@ bool Reactor_poll_impl::poll(HandlerStateList& out, Reactor_base::Timeout to_ms)
       hs.revents |= (pfd_entry.revents & POLLOUT) ? Reactor_base::OUTPUT : 0;
       hs.revents |= (pfd_entry.revents & POLLERR) ? Reactor_base::OUTPUT : 0;
       hs.revents |= (pfd_entry.revents & POLLHUP) ? Reactor_base::OUTPUT : 0;
+      // POLLNVAL alone means the descriptor is not open. Pass it on as the
+      // event that the handler waits for, so that its I/O call fails with
+      // EBADF. Dropped, it made handle_events() return at once again and
+      // again, and the caller's timeout never fired.
+      // The owner then closes this number once more. If another thread has
+      // opened a file with it in the meantime, that file is closed. The
+      // bug that closed the descriptor first already made this possible.
+      if( pfd_entry.revents & POLLNVAL )
+      {
+        hs.revents |= (pfd_entry.events & POLLIN)  ? Reactor_base::INPUT : 0;
+        hs.revents |= (pfd_entry.events & POLLOUT) ? Reactor_base::OUTPUT : 0;
+      }
       out.push_back( hs );
     }
   }
