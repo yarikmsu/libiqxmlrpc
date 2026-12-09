@@ -177,8 +177,14 @@ class LIBIQXMLRPC_API exception: public std::exception {
   std::string msg;
 
 public:
+  //! Takes the first entry of this thread's OpenSSL error queue as code()
+  //! and what(), and empties the queue.
   exception() noexcept;
+  //! Takes an SSL_get_error() code. Does not touch the error queue.
   explicit exception( unsigned long ssl_err ) noexcept;
+  //! Uses msg as what(). If this thread's OpenSSL error queue has an entry,
+  //! takes the first one as code() and adds its text to what(), and empties
+  //! the queue.
   explicit exception( const std::string& msg ) noexcept;
   ~exception() noexcept override = default;
 

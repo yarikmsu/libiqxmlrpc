@@ -129,6 +129,8 @@ ssl::Connection::Connection( const Socket& s ):
   if( !ssl_ctx )
     throw ssl::not_initialized();
 
+  // A failure below reports the first queued entry, which must be its own.
+  ERR_clear_error();
   ssl = SSL_new( ssl_ctx->context() );
 
   if( !ssl )
