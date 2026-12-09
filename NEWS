@@ -323,6 +323,15 @@ Look into ChangeLog file for full list of changes.
       report them instead of its own error. An entry that other code left
       in the queue is no longer reported as the cause of a failed
       certificate load.
+    * Three more TLS failures no longer leave entries in the thread's
+      OpenSSL error queue: a failed second SSL_shutdown() in
+      ssl::Connection::shutdown() and in the non-blocking close of an
+      HTTPS connection, and a send or receive that fails with a system
+      error (iqnet::network_error, for example EPIPE).
+    * ssl::need_read, ssl::need_write and ssl::io_error now name their
+      SSL_get_error() code, for example "SSL: SSL_ERROR_WANT_READ".
+      Before, they gave "SSL: unknown error" with OpenSSL 3 and later, and
+      an unrelated reason with OpenSSL 1.1.
 
   New Features:
     * The maximum XML nesting depth can now be set: with
