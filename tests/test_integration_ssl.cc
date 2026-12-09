@@ -1005,6 +1005,31 @@ BOOST_AUTO_TEST_CASE(failed_certificate_load_reports_cause_and_clears_queue)
   BOOST_CHECK_EQUAL(ERR_peek_error(), 0UL);
 }
 
+// io_error and its subclasses take an SSL_get_error() code, not an OpenSSL
+// error code, and must name it.
+BOOST_AUTO_TEST_CASE(io_error_names_its_ssl_get_error_code)
+{
+  // Loads OpenSSL's error strings.
+  SslContextGuard guard(iqnet::ssl::Ctx::client_only());
+
+  const iqnet::ssl::need_read nr;
+  BOOST_CHECK_MESSAGE(contains(nr.what(), "SSL_ERROR_WANT_READ"), nr.what());
+  BOOST_CHECK_EQUAL(nr.code(), static_cast<unsigned long>(SSL_ERROR_WANT_READ));
+
+  const iqnet::ssl::need_write nw;
+  BOOST_CHECK_MESSAGE(contains(nw.what(), "SSL_ERROR_WANT_WRITE"), nw.what());
+
+  const iqnet::ssl::io_error lookup(SSL_ERROR_WANT_X509_LOOKUP);
+  BOOST_CHECK_MESSAGE(contains(lookup.what(), "SSL_ERROR_WANT_X509_LOOKUP"),
+                      lookup.what());
+
+  // An OpenSSL error code still gets its reason.
+  const iqnet::ssl::exception packed(
+    ERR_PACK(ERR_LIB_SSL, 0, SSL_R_CERTIFICATE_VERIFY_FAILED));
+  BOOST_CHECK_MESSAGE(contains(packed.what(), "certificate verify failed"),
+                      packed.what());
+}
+
 // An entry that other code left in the thread's queue must not be reported
 // as the cause of a later, unrelated failure.
 BOOST_AUTO_TEST_CASE(failed_certificate_load_ignores_older_error)
@@ -1628,6 +1653,127 @@ BOOST_FIXTURE_TEST_CASE(ssl_eof_without_close_notify_is_connection_close,
                       iqnet::ssl::connection_close);
     BOOST_CHECK_EQUAL(ERR_peek_error(), 0UL);
   }
+  ERR_clear_error();
+}
+
+namespace {
+
+// Opens the protected shutdown step to the tests.
+class Test_ssl_connection: public iqnet::ssl::Connection {
+public:
+  explicit Test_ssl_connection(const iqnet::Socket& s):
+    iqnet::ssl::Connection(s) {}
+  using iqnet::ssl::Connection::try_ssl_shutdown_nonblock;
+};
+
+// A blocking iqnet::ssl::Connection over a socket pair. After the handshake,
+// the peer sends `peer_bytes` (bytes that are not TLS, if any) and then
+// closes: only its sending side with `close_all` false, the whole socket
+// with it true. Neither sends close_notify.
+class Bad_peer_pair {
+  Fd_holder server_fd_;
+
+public:
+  std::unique_ptr<Test_ssl_connection> client;
+
+  Bad_peer_pair(SSL_CTX* server_ctx, const std::string& peer_bytes,
+                bool close_all):
+    server_fd_(), client()
+  {
+    int sv[2] = { -1, -1 };
+    BOOST_REQUIRE_EQUAL(::socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+    server_fd_.fd = sv[0];
+    client.reset(new Test_ssl_connection(
+      iqnet::Socket(sv[1], iqnet::Inet_addr("127.0.0.1", 1))));
+
+    std::unique_ptr<SSL, Ssl_free> server(SSL_new(server_ctx));
+    BOOST_REQUIRE(server);
+    SSL_set_fd(server.get(), server_fd_.fd);
+
+    SSL* const server_ssl = server.get();
+    std::atomic<int> accepted(0);
+    std::thread accept_thread([server_ssl, &accepted] {
+      accepted = SSL_accept(server_ssl);
+    });
+    bool connected = true;
+    try {
+      client->post_connect();
+    } catch (const std::exception&) {
+      connected = false;
+      ::shutdown(sv[1], SHUT_RDWR);  // so that SSL_accept() returns
+    }
+    accept_thread.join();
+    BOOST_REQUIRE(connected);
+    BOOST_REQUIRE_EQUAL(accepted.load(), 1);
+
+    if (!peer_bytes.empty())
+      BOOST_REQUIRE_EQUAL(::send(server_fd_.fd, peer_bytes.data(),
+                                 peer_bytes.size(), 0),
+                          static_cast<ssize_t>(peer_bytes.size()));
+    if (close_all) {
+      ::close(server_fd_.fd);
+      server_fd_.fd = -1;
+    } else {
+      ::shutdown(server_fd_.fd, SHUT_WR);
+    }
+    ERR_clear_error();
+  }
+
+  Bad_peer_pair(const Bad_peer_pair&) = delete;
+  Bad_peer_pair& operator=(const Bad_peer_pair&) = delete;
+};
+
+const char not_tls[] = "this is not TLS\r\n";
+
+} // namespace
+
+// The blocking shutdown() ignores a failed second SSL_shutdown(). The
+// failure must not stay in the caller's error queue.
+BOOST_FIXTURE_TEST_CASE(blocking_shutdown_failure_leaves_error_queue_empty,
+                        HttpsIntegrationFixture)
+{
+  BOOST_REQUIRE(setup_ssl_context());
+  Scoped_sigpipe_ignore no_sigpipe;
+  Bad_peer_pair pair(get_context()->context(), not_tls, false);
+
+  pair.client->shutdown();
+  BOOST_CHECK_EQUAL(ERR_peek_error(), 0UL);
+  ERR_clear_error();
+}
+
+// try_ssl_shutdown_nonblock() turns a failed second SSL_shutdown() into
+// CONNECTION_CLOSE. The failure must not stay in the error queue.
+BOOST_FIXTURE_TEST_CASE(nonblock_shutdown_failure_leaves_error_queue_empty,
+                        HttpsIntegrationFixture)
+{
+  BOOST_REQUIRE(setup_ssl_context());
+  Scoped_sigpipe_ignore no_sigpipe;
+  Bad_peer_pair pair(get_context()->context(), not_tls, false);
+
+  BOOST_CHECK(pair.client->try_ssl_shutdown_nonblock() ==
+              iqnet::ssl::SslIoResult::CONNECTION_CLOSE);
+  BOOST_CHECK_EQUAL(ERR_peek_error(), 0UL);
+  ERR_clear_error();
+}
+
+// A send to a peer that has closed the socket fails with
+// SSL_ERROR_SYSCALL, and throw_io_exception() throws network_error. The
+// failure must not stay in the error queue.
+BOOST_FIXTURE_TEST_CASE(send_to_closed_peer_leaves_error_queue_empty,
+                        HttpsIntegrationFixture)
+{
+  BOOST_REQUIRE(setup_ssl_context());
+  Scoped_sigpipe_ignore no_sigpipe;
+  Bad_peer_pair pair(get_context()->context(), "", true);
+
+  const std::string data(64 * 1024, 'x');
+  BOOST_CHECK_THROW(
+    {
+      for (int i = 0; i < 16; ++i)
+        pair.client->send(data.data(), data.size());
+    },
+    std::exception);
+  BOOST_CHECK_EQUAL(ERR_peek_error(), 0UL);
   ERR_clear_error();
 }
 

@@ -180,7 +180,9 @@ public:
   //! Takes the first entry of this thread's OpenSSL error queue as code()
   //! and what(), and empties the queue.
   exception() noexcept;
-  //! Takes an SSL_get_error() code. Does not touch the error queue.
+  //! Takes an SSL_get_error() code, which what() names (for example
+  //! "SSL_ERROR_WANT_READ"); for any other value, the OpenSSL reason of that
+  //! error code. Does not touch the error queue.
   explicit exception( unsigned long ssl_err ) noexcept;
   //! Uses msg as what(). If this thread's OpenSSL error queue has an entry,
   //! takes the first one as code() and adds its text to what(), and empties
