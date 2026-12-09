@@ -403,6 +403,36 @@ std::string error_text( unsigned long err )
   return buf;
 }
 
+// The name of an SSL_get_error() code, or nullptr for any other value.
+const char* ssl_get_error_name( int code )
+{
+  switch( code )
+  {
+    case SSL_ERROR_NONE:             return "SSL_ERROR_NONE";
+    case SSL_ERROR_SSL:              return "SSL_ERROR_SSL";
+    case SSL_ERROR_WANT_READ:        return "SSL_ERROR_WANT_READ";
+    case SSL_ERROR_WANT_WRITE:       return "SSL_ERROR_WANT_WRITE";
+    case SSL_ERROR_WANT_X509_LOOKUP: return "SSL_ERROR_WANT_X509_LOOKUP";
+    case SSL_ERROR_SYSCALL:          return "SSL_ERROR_SYSCALL";
+    case SSL_ERROR_ZERO_RETURN:      return "SSL_ERROR_ZERO_RETURN";
+    case SSL_ERROR_WANT_CONNECT:     return "SSL_ERROR_WANT_CONNECT";
+    case SSL_ERROR_WANT_ACCEPT:      return "SSL_ERROR_WANT_ACCEPT";
+#ifdef SSL_ERROR_WANT_ASYNC
+    case SSL_ERROR_WANT_ASYNC:       return "SSL_ERROR_WANT_ASYNC";
+#endif
+#ifdef SSL_ERROR_WANT_ASYNC_JOB
+    case SSL_ERROR_WANT_ASYNC_JOB:   return "SSL_ERROR_WANT_ASYNC_JOB";
+#endif
+#ifdef SSL_ERROR_WANT_CLIENT_HELLO_CB
+    case SSL_ERROR_WANT_CLIENT_HELLO_CB: return "SSL_ERROR_WANT_CLIENT_HELLO_CB";
+#endif
+#ifdef SSL_ERROR_WANT_RETRY_VERIFY
+    case SSL_ERROR_WANT_RETRY_VERIFY: return "SSL_ERROR_WANT_RETRY_VERIFY";
+#endif
+    default:                         return nullptr;
+  }
+}
+
 } // namespace
 
 // The default and message constructors take the first entry of this thread's
@@ -429,8 +459,8 @@ exception::exception( unsigned long err ) noexcept:
   // io_error, need_read, need_write), and SSL_get_error() returns such a code
   // only when the queue is empty. need_read is thrown in blocking I/O, and
   // the clear (about 80 ns) made perf_ssl_result_exception 17% slower.
-  const char* reason = ERR_reason_error_string(ssl_err);
-  msg = reason ? reason : "unknown error";
+  const char* name = ssl_get_error_name( static_cast<int>(err) );
+  msg = name ? name : error_text(err);
   msg.insert(0, "SSL: ");
 }
 
@@ -564,8 +594,10 @@ void throw_io_exception( SSL* ssl, int ret )
     case SSL_ERROR_SYSCALL:
       if( !ret )
         throw connection_close( false );
-      else
-        throw iqnet::network_error( "iqnet::ssl::throw_io_exception" );
+      // network_error does not read the queue. OpenSSL 3 and later can
+      // queue the system error (EPIPE, say), which must not stay behind.
+      ERR_clear_error();
+      throw iqnet::network_error( "iqnet::ssl::throw_io_exception" );
 
     case SSL_ERROR_SSL:
       if( is_unexpected_eof() ) {

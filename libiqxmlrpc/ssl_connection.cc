@@ -249,6 +249,8 @@ void ssl::Connection::shutdown()
       // Clear stale entries before SSL_get_error() inspects the queue.
       ERR_clear_error();
       SSL_shutdown( ssl );
+      // Its result is ignored, so a failure must not stay in the queue.
+      ERR_clear_error();
       SSL_set_shutdown( ssl, SSL_RECEIVED_SHUTDOWN );
       break;
 
@@ -437,6 +439,8 @@ ssl::SslIoResult ssl::Connection::try_ssl_shutdown_nonblock()
       SslIoResult phase2 = check_io_result( ssl, ret2, clean_close );
       if( phase2 == SslIoResult::ERROR ||
           phase2 == SslIoResult::CONNECTION_CLOSE ) {
+        // Nobody reports this failure, so it must not stay in the queue.
+        ERR_clear_error();
         return SslIoResult::CONNECTION_CLOSE;
       }
       // WANT_READ / WANT_WRITE: peer hasn't ack'd; cheaper to drop the
