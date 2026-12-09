@@ -58,11 +58,14 @@ protected:
 
   const Client_options& opts() const { return *options; }
 
-  char* read_buf() { return &read_buf_[0]; }
-  size_t read_buf_sz() const { return read_buf_.size(); }
+  //! The read buffer, allocated at the first call (see client_conn.cc).
+  char* read_buf();
+  static size_t read_buf_sz() { return read_buf_capacity; }
 
 private:
   virtual std::string decorate_uri() const;
+
+  static constexpr size_t read_buf_capacity = 65536;
 
   http::Packet_reader preader;
   const Client_options* options = nullptr;

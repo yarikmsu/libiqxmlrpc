@@ -54,6 +54,8 @@ endif()
 if (UNIX AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize=thread")
 	iqxmlrpc_test(accept-allocation-test test_accept_allocation.cc)
 	set_tests_properties(accept-allocation-test PROPERTIES TIMEOUT 30)
+	iqxmlrpc_test(client-allocation-test test_client_allocation.cc)
+	set_tests_properties(client-allocation-test PROPERTIES TIMEOUT 30)
 	# Reads block sizes with malloc_size() or malloc_usable_size().
 	if (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
 		iqxmlrpc_test(parse-memory-test test_parse_memory.cc)

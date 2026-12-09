@@ -308,6 +308,10 @@ Look into ChangeLog file for full list of changes.
       thread's OpenSSL error queue. Later code on that thread that reads
       the queue, such as another library's error report, could report
       that entry instead of its own error.
+    * A client connection no longer leaks its socket when memory runs out
+      while it is created. It allocated its 64 KB read buffer before it
+      took over the socket; now it allocates the buffer at the first
+      read.
 
   New Features:
     * The maximum XML nesting depth can now be set: with
@@ -455,6 +459,11 @@ Look into ChangeLog file for full list of changes.
       ssl::connection_close. After a failed SSL_shutdown(), the
       protected ssl::Connection::try_ssl_shutdown_nonblock() returns
       CONNECTION_CLOSE, not ERROR.
+    * Client_connection::read_buf() is no longer inline: it allocates the
+      read buffer at its first call, and read_buf_sz() now returns a fixed
+      size. A program that subclasses Client_connection must be
+      recompiled; one built against the old header reads into an empty
+      buffer.
 
   Test Coverage:
     * The embedded test certificate now has subjectAltName=DNS:localhost,
