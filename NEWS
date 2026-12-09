@@ -312,6 +312,17 @@ Look into ChangeLog file for full list of changes.
       while it is created. It allocated its 64 KB read buffer before it
       took over the socket; now it allocates the buffer at the first
       read.
+    * An iqnet::ssl::exception now names the OpenSSL error that caused it,
+      and takes that error's entries out of the thread's error queue. A
+      failed TLS handshake threw "SSL: SSL I/O error" with no cause; it
+      now throws, for example, "SSL: SSL I/O error: certificate verify
+      failed". A missing certificate file gave "SSL: unknown SSL error"
+      with OpenSSL 3 and later; it now gives "No such file or directory".
+      Before, these entries stayed in the queue, and later code on that
+      thread that reads it, such as another library's error report, could
+      report them instead of its own error. An entry that other code left
+      in the queue is no longer reported as the cause of a failed
+      certificate load.
 
   New Features:
     * The maximum XML nesting depth can now be set: with
@@ -464,6 +475,13 @@ Look into ChangeLog file for full list of changes.
       size. A program that subclasses Client_connection must be
       recompiled; one built against the old header reads into an empty
       buffer.
+    * The what() text of an iqnet::ssl::exception built from a message
+      (such as "SSL: SSL I/O error") now ends with ": " and the OpenSSL
+      reason when an error was queued, and code() returns that error.
+      Code that compares what() with the whole text must compare only its
+      start. Both this constructor and the default one now empty the
+      thread's OpenSSL error queue, so code that throws an ssl::exception
+      after its own failed OpenSSL call must read the queue first.
 
   Test Coverage:
     * The embedded test certificate now has subjectAltName=DNS:localhost,

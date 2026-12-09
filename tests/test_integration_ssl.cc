@@ -28,6 +28,7 @@
 #include "libiqxmlrpc/ssl_lib.h"
 
 #include <openssl/err.h>
+#include <openssl/pem.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 
@@ -947,6 +948,83 @@ BOOST_FIXTURE_TEST_CASE(https_set_verify_peer_rejects_untrusted_cert, HttpsInteg
   BOOST_CHECK_THROW(
     client->execute("echo", Value("should fail")),
     std::exception);
+}
+
+namespace {
+
+// Runs f, which must throw ssl::exception, and returns the exception.
+template <class F>
+iqnet::ssl::exception catch_ssl_exception(F f)
+{
+  try {
+    f();
+  } catch (const iqnet::ssl::exception& e) {
+    return e;
+  }
+  BOOST_ERROR("no ssl::exception was thrown");
+  return iqnet::ssl::exception("none");
+}
+
+bool contains(const char* text, const char* part)
+{
+  return std::string(text).find(part) != std::string::npos;
+}
+
+} // namespace
+
+// A failed handshake must report its cause (certificate verify failed) in
+// the exception, and not leave it in the caller's error queue, where the
+// thread's next OpenSSL error report would show it.
+BOOST_FIXTURE_TEST_CASE(https_failed_handshake_reports_cause_and_clears_queue,
+                        HttpsIntegrationFixture)
+{
+  BOOST_REQUIRE(setup_ssl_context());
+  get_context()->set_verify_peer(true);
+
+  start_server(755);
+  auto client = create_client();
+
+  ERR_clear_error();
+  const iqnet::ssl::exception e =
+    catch_ssl_exception([&] { client->execute("echo", Value("x")); });
+  BOOST_CHECK_MESSAGE(contains(e.what(), "certificate verify failed"), e.what());
+  BOOST_CHECK_NE(e.code(), 0UL);
+  BOOST_CHECK_EQUAL(ERR_peek_error(), 0UL);
+}
+
+// A failed certificate load queues more than one entry. The exception must
+// name the cause, and none of the entries may stay behind.
+BOOST_AUTO_TEST_CASE(failed_certificate_load_reports_cause_and_clears_queue)
+{
+  ERR_clear_error();
+  const iqnet::ssl::exception e = catch_ssl_exception([] {
+    delete iqnet::ssl::Ctx::client_server("/nonexistent/cert.pem",
+                                          "/nonexistent/key.pem");
+  });
+  BOOST_CHECK_MESSAGE(contains(e.what(), "No such file or directory"), e.what());
+  BOOST_CHECK_EQUAL(ERR_peek_error(), 0UL);
+}
+
+// An entry that other code left in the thread's queue must not be reported
+// as the cause of a later, unrelated failure.
+BOOST_AUTO_TEST_CASE(failed_certificate_load_ignores_older_error)
+{
+  ERR_clear_error();
+  // Leave a PEM "no start line" error in the queue.
+  static const char garbage[] = "not a certificate";
+  BIO* bio = BIO_new_mem_buf(garbage, static_cast<int>(sizeof(garbage) - 1));
+  BOOST_REQUIRE(bio);
+  BOOST_CHECK(PEM_read_bio_X509(bio, nullptr, nullptr, nullptr) == nullptr);
+  BIO_free(bio);
+  BOOST_REQUIRE_NE(ERR_peek_error(), 0UL);
+
+  const iqnet::ssl::exception e = catch_ssl_exception([] {
+    delete iqnet::ssl::Ctx::client_server("/nonexistent/cert.pem",
+                                          "/nonexistent/key.pem");
+  });
+  BOOST_CHECK_MESSAGE(contains(e.what(), "No such file or directory"), e.what());
+  BOOST_CHECK_MESSAGE(!contains(e.what(), "no start line"), e.what());
+  BOOST_CHECK_EQUAL(ERR_peek_error(), 0UL);
 }
 
 // =============================================================================

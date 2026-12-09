@@ -204,6 +204,8 @@ Ctx::Ctx( const std::string& cert_path, const std::string& key_path, bool client
   impl_(new Impl)
 {
   std::call_once(ssl_init, init_library);
+  // A failure below reports the first queued entry, which must be its own.
+  ERR_clear_error();
   impl_->ctx = SSL_CTX_new( client ? SSLv23_method() : SSLv23_server_method() );
   set_common_options(impl_->ctx);
 
@@ -238,6 +240,8 @@ Ctx::Ctx():
 Ctx* Ctx::client_verified()
 {
   std::unique_ptr<Ctx> c(new Ctx);
+  // A failure below reports the first queued entry, which must be its own.
+  ERR_clear_error();
   if (!c->use_default_verify_paths())
     throw ssl::exception("Failed to load system CA certificates");
   c->set_verify_peer(true);
@@ -383,15 +387,36 @@ Ctx::prepare_sni(SSL* ssl)
 }
 
 // ----------------------------------------------------------------------------
+namespace {
+
+// The text of an OpenSSL error code. On OpenSSL 3 and later,
+// ERR_reason_error_string() has no text for a system error (a missing file,
+// say), but ERR_error_string_n() still formats it.
+std::string error_text( unsigned long err )
+{
+  const char* reason = ERR_reason_error_string( err );
+  if( reason )
+    return reason;
+
+  char buf[256];
+  ERR_error_string_n( err, buf, sizeof(buf) );
+  return buf;
+}
+
+} // namespace
+
+// The default and message constructors take the first entry of this thread's
+// OpenSSL error queue as the cause, and then empty the queue. OpenSSL can
+// queue more than one entry for a failure, and the first one is usually the
+// cause. Left behind, the entries would show up in the thread's next OpenSSL
+// error report. The code that fails must clear the queue before its OpenSSL
+// calls, so that the first entry is its own.
 exception::exception() noexcept:
   ssl_err( ERR_get_error() ),
   msg()
 {
-  // SECURITY: ERR_reason_error_string() returns nullptr when no error is queued
-  // (ssl_err == 0). Constructing std::string from nullptr is undefined behavior
-  // and causes a crash. Handle this case by providing a fallback message.
-  const char* reason = ERR_reason_error_string(ssl_err);
-  msg = reason ? reason : "unknown SSL error";
+  ERR_clear_error();
+  msg = ssl_err ? error_text(ssl_err) : "unknown SSL error";
   msg.insert(0, "SSL: ");
 }
 
@@ -400,6 +425,10 @@ exception::exception( unsigned long err ) noexcept:
   ssl_err(err),
   msg()
 {
+  // No ERR_clear_error() here: this one takes an SSL_get_error() code (for
+  // io_error, need_read, need_write), and SSL_get_error() returns such a code
+  // only when the queue is empty. need_read is thrown in blocking I/O, and
+  // the clear (about 80 ns) made perf_ssl_result_exception 17% slower.
   const char* reason = ERR_reason_error_string(ssl_err);
   msg = reason ? reason : "unknown error";
   msg.insert(0, "SSL: ");
@@ -407,9 +436,12 @@ exception::exception( unsigned long err ) noexcept:
 
 
 exception::exception( const std::string& msg_ ) noexcept:
-  ssl_err(0),
+  ssl_err( ERR_get_error() ),
   msg( msg_ )
 {
+  ERR_clear_error();
+  if( ssl_err )
+    msg += ": " + error_text(ssl_err);
   msg.insert(0, "SSL: ");
 }
 
