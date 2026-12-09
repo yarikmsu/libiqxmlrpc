@@ -295,6 +295,14 @@ Look into ChangeLog file for full list of changes.
       ignored the event that poll() reported for it and polled again at
       once, forever: it used a full CPU core, and the client timeout did
       not stop it.
+    * An HTTPS call on a keep-alive connection that the server has closed
+      now fails with network_error ("Connection closed by peer."), as
+      over HTTP. Before, it failed at once with Client_timeout with
+      OpenSSL 1.1, and with ssl::exception ("SSL I/O error") with OpenSSL
+      3 and later. With OpenSSL 3 and later, a peer that closes a TLS
+      connection without close_notify now counts as a closed connection,
+      as with OpenSSL 1.1, so the HTTPS server no longer logs such a
+      client as an SSL error.
 
   New Features:
     * The maximum XML nesting depth can now be set: with
@@ -432,6 +440,16 @@ Look into ChangeLog file for full list of changes.
       certificate that names its host only in the CN now fails the TLS
       handshake; it needs a subjectAltName DNS entry for the host. OpenSSL
       4.0 and earlier still fall back to the CN.
+    * Code that caught Client_timeout (OpenSSL 1.1) or ssl::exception
+      (OpenSSL 3 and later) to handle an HTTPS keep-alive connection that
+      the server closed must catch iqnet::network_error instead.
+      Https_client_connection has a new member, so a program that
+      subclasses it must be recompiled. With OpenSSL 3 and later, for an
+      EOF without close_notify, ssl::check_io_result() now returns
+      CONNECTION_CLOSE and ssl::throw_io_exception() throws
+      ssl::connection_close. After a failed SSL_shutdown(), the
+      protected ssl::Connection::try_ssl_shutdown_nonblock() returns
+      CONNECTION_CLOSE, not ERROR.
 
   Test Coverage:
     * The embedded test certificate now has subjectAltName=DNS:localhost,

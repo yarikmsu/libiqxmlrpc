@@ -411,6 +411,24 @@ exception::exception( const std::string& msg_ ) noexcept:
 }
 
 
+namespace {
+
+// An EOF without close_notify: the peer closed the connection. OpenSSL 1.1
+// reports it as SSL_ERROR_SYSCALL with ret == 0. OpenSSL 3.0 and later
+// report SSL_ERROR_SSL and queue this reason; the caller removes it.
+bool is_unexpected_eof()
+{
+#ifdef SSL_R_UNEXPECTED_EOF_WHILE_READING
+  const unsigned long err = ERR_peek_error();
+  return ERR_GET_LIB(err) == ERR_LIB_SSL &&
+         ERR_GET_REASON(err) == SSL_R_UNEXPECTED_EOF_WHILE_READING;
+#else
+  return false;
+#endif
+}
+
+} // namespace
+
 // ----------------------------------------------------------------------------
 // P3 Optimization: Return codes for expected non-blocking states
 // Using return codes instead of exceptions for WANT_READ/WANT_WRITE provides
@@ -474,6 +492,14 @@ SslIoResult check_io_result( SSL* ssl, int ret, bool& clean_close )
 #endif
       return SslIoResult::ERROR;
 
+    case SSL_ERROR_SSL:
+      if( is_unexpected_eof() ) {
+        ERR_clear_error();
+        clean_close = false;
+        return SslIoResult::CONNECTION_CLOSE;
+      }
+      return SslIoResult::ERROR;
+
     default:
       return SslIoResult::ERROR;
   }
@@ -507,6 +533,10 @@ void throw_io_exception( SSL* ssl, int ret )
         throw iqnet::network_error( "iqnet::ssl::throw_io_exception" );
 
     case SSL_ERROR_SSL:
+      if( is_unexpected_eof() ) {
+        ERR_clear_error();
+        throw connection_close( false );
+      }
       throw exception();
 
     default:

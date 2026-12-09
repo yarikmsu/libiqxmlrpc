@@ -440,7 +440,16 @@ ssl::SslIoResult ssl::Connection::try_ssl_shutdown_nonblock()
   }
 
   bool clean_close = false;
-  return check_io_result( ssl, ret, clean_close );
+  const SslIoResult result = check_io_result( ssl, ret, clean_close );
+  // After the peer has gone (an EOF without close_notify, a reset), the
+  // connection has had a fatal error, and OpenSSL 3 fails SSL_shutdown().
+  // Nobody is left to send close_notify to, so end the connection as
+  // phase 2 does instead of throwing.
+  if( result == SslIoResult::ERROR ) {
+    ERR_clear_error();
+    return SslIoResult::CONNECTION_CLOSE;
+  }
+  return result;
 }
 
 

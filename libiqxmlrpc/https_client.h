@@ -84,6 +84,8 @@ class LIBIQXMLRPC_API Https_client_connection:
   std::unique_ptr<http::Packet> resp_packet;
   std::string out_str;
   bool established;
+  //! The TLS layer has ended the connection (the peer closed it).
+  bool closed;
 
 public:
   typedef Https_proxy_client_connection Proxy_connection;
@@ -105,6 +107,7 @@ public:
 
   void connect_succeed() override;
   void send_succeed( bool& ) override;
+  void finish() override { closed = true; }
   void recv_succeed( bool&, size_t req_len, size_t real_len  ) override;
 
 protected:
