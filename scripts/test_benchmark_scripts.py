@@ -20,7 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from benchmark_utils import parse_benchmark_file, format_ns
-from compare_benchmarks import compare_benchmarks
+from compare_benchmarks import compare_benchmarks, confirm_regressions
 from select_minimum_results import select_minimum
 
 
@@ -351,6 +351,62 @@ class TestCompareBenchmarks(unittest.TestCase):
         self.assertEqual(missing, ["test"])
         self.assertEqual(len(regressions), 0)
         self.assertEqual(len(new_bench), 0)
+
+
+class TestConfirmRegressions(unittest.TestCase):
+    """Test confirm_regressions() function."""
+
+    @staticmethod
+    def runs(name, values):
+        return [{name: v} for v in values]
+
+    def entry(self, name="test"):
+        return (name, 100.0, 116.0, 16.0, 15.0)
+
+    def test_separated_runs_confirm(self):
+        """Every current run slower than every baseline run: confirmed."""
+        confirmed, unconfirmed = confirm_regressions(
+            [self.entry()],
+            self.runs("test", [100, 101, 103, 102, 104, 105]),
+            self.runs("test", [116, 118, 117, 120, 119, 121]))
+        self.assertEqual(len(confirmed), 1)
+        self.assertEqual(unconfirmed, [])
+
+    def test_overlapping_runs_do_not_confirm(self):
+        """A best-run gap that the other runs do not show is not confirmed."""
+        # Like perf_base64_decode_1kb on PR 308: the fastest runs differ by
+        # 15%, but the sides overlap.
+        confirmed, unconfirmed = confirm_regressions(
+            [self.entry()],
+            self.runs("test", [100, 125, 140, 118, 131, 122]),
+            self.runs("test", [116, 119, 124, 130, 121, 117]))
+        self.assertEqual(confirmed, [])
+        self.assertEqual(len(unconfirmed), 1)
+
+    def test_too_few_runs_stays_confirmed(self):
+        """With fewer than 3 runs a side, keep the old behavior."""
+        confirmed, unconfirmed = confirm_regressions(
+            [self.entry()],
+            self.runs("test", [100, 130]),
+            self.runs("test", [116, 117]))
+        self.assertEqual(len(confirmed), 1)
+        self.assertEqual(unconfirmed, [])
+
+    def test_missing_or_zero_values_are_ignored(self):
+        """Runs without the benchmark, or with 0, do not count."""
+        base = self.runs("test", [100, 101, 0]) + [{}]
+        cur = self.runs("test", [116, 117, 118, 119])
+        confirmed, unconfirmed = confirm_regressions([self.entry()], base, cur)
+        self.assertEqual(len(confirmed), 1)  # only 2 valid baseline runs
+
+    def test_each_regression_is_checked_on_its_own(self):
+        """One confirmed and one not, in the same call."""
+        base = [{"a": 100, "b": 100}, {"a": 101, "b": 130}, {"a": 102, "b": 101}]
+        cur = [{"a": 120, "b": 116}, {"a": 121, "b": 117}, {"a": 122, "b": 118}]
+        confirmed, unconfirmed = confirm_regressions(
+            [self.entry("a"), self.entry("b")], base, cur)
+        self.assertEqual([e[0] for e in confirmed], ["a"])
+        self.assertEqual([e[0] for e in unconfirmed], ["b"])
 
 
 class TestSelectMinimum(unittest.TestCase):

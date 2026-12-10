@@ -111,6 +111,64 @@ def compare_benchmarks(baseline: Dict[str, float],
     return regressions, improvements, unchanged, new_benchmarks, missing_benchmarks
 
 
+# Fewest runs per side for the separation check below to mean anything.
+# With 3 runs a side, chance alone separates them 1 time in 20; with 6, 1 in 924.
+MIN_RUNS_FOR_CONFIRMATION = 3
+
+
+def confirm_regressions(regressions: List,
+                        baseline_runs: List[Dict[str, float]],
+                        current_runs: List[Dict[str, float]]) -> Tuple[List, List]:
+    """
+    Keep only the regressions that every run shows.
+
+    The comparison above uses each side's fastest run. With 75 benchmarks,
+    one of them crossing 15% by chance in a CI run is common, so a regression
+    counts only if every current run is slower than every baseline run (the
+    two sets of runs do not overlap). A real slowdown moves all runs; noise
+    in one run does not.
+
+    Args:
+        regressions: entries from compare_benchmarks()
+        baseline_runs: one dict per baseline run, benchmark_name -> ns_per_op
+        current_runs: one dict per current run, benchmark_name -> ns_per_op
+
+    Returns:
+        (confirmed, unconfirmed). If either side has fewer than
+        MIN_RUNS_FOR_CONFIRMATION runs with the benchmark, it stays confirmed.
+    """
+    confirmed = []
+    unconfirmed = []
+    for entry in regressions:
+        name = entry[0]
+        base = [run[name] for run in baseline_runs if run.get(name, 0) > 0]
+        cur = [run[name] for run in current_runs if run.get(name, 0) > 0]
+        if len(base) < MIN_RUNS_FOR_CONFIRMATION or len(cur) < MIN_RUNS_FOR_CONFIRMATION:
+            confirmed.append(entry)
+        elif min(cur) > max(base):
+            confirmed.append(entry)
+        else:
+            unconfirmed.append(entry)
+    return confirmed, unconfirmed
+
+
+def print_unconfirmed(unconfirmed: List, github_actions: bool = False) -> None:
+    """Report regressions that the separate runs do not all show."""
+    if not unconfirmed:
+        return
+    print(f"{'-'*70}")
+    print("NOT CONFIRMED (the runs of the two sides overlap; not failing)")
+    print(f"{'-'*70}")
+    print(f"{'Benchmark':<40} {'Baseline':>12} {'Current':>12} {'Delta':>10}")
+    print("-" * 76)
+    for name, baseline_ns, current_ns, delta, thresh_used in sorted(unconfirmed, key=lambda x: -x[3]):
+        print(f"{name:<40} {format_ns(baseline_ns):>12} {format_ns(current_ns):>12} {delta:>+9.1f}%")
+        if github_actions:
+            print(f"::warning::{name} was {delta:.1f}% slower at best, "
+                  f"but its runs overlap the baseline's (threshold: {thresh_used}%)")
+    print()
+
+
 def print_report(regressions: List, improvements: List, unchanged: List,
                  new_benchmarks: List, missing_benchmarks: List,
                  threshold: float, relaxed_threshold: Optional[float] = None,
@@ -226,6 +284,11 @@ Examples:
                         help="Even higher threshold for very high-variance benchmarks (tier 2)")
     parser.add_argument("--relaxed-benchmarks-2", type=str, default=None,
                         help="Comma-separated list of benchmarks using relaxed threshold 2 (tier 2)")
+    parser.add_argument("--baseline-runs", type=Path, nargs='+', default=None,
+                        help="Per-run baseline files; with --current-runs, a regression "
+                             "counts only if every current run is slower than every baseline run")
+    parser.add_argument("--current-runs", type=Path, nargs='+', default=None,
+                        help="Per-run current files (see --baseline-runs)")
     parser.add_argument("--github-actions", action="store_true",
                         help="Output GitHub Actions annotations")
 
@@ -283,6 +346,18 @@ Examples:
         relaxed_benchmarks_2=relaxed_benchmarks_2
     )
 
+    # Confirm the regressions against the separate runs, if given
+    unconfirmed = []
+    if (args.baseline_runs is None) != (args.current_runs is None):
+        error_exit("--baseline-runs and --current-runs must be given together", args.github_actions)
+    if args.baseline_runs and regressions:
+        baseline_runs = [parse_benchmark_file(p, github_actions=args.github_actions)
+                         for p in args.baseline_runs]
+        current_runs = [parse_benchmark_file(p, github_actions=args.github_actions)
+                        for p in args.current_runs]
+        regressions, unconfirmed = confirm_regressions(regressions, baseline_runs, current_runs)
+        unchanged = unchanged + unconfirmed
+
     # Report
     print_report(regressions, improvements, unchanged, new_benchmarks, missing_benchmarks,
                  args.threshold, relaxed_threshold=args.relaxed_threshold,
@@ -290,6 +365,7 @@ Examples:
                  relaxed_threshold_2=args.relaxed_threshold_2,
                  relaxed_benchmarks_2=relaxed_benchmarks_2,
                  github_actions=args.github_actions)
+    print_unconfirmed(unconfirmed, github_actions=args.github_actions)
 
     # Exit with error if regressions found
     if regressions:

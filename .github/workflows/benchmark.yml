@@ -5,7 +5,9 @@
 #
 # Benchmarks run on ubuntu-24.04 with fixed -march=x86-64-v3 for consistent results.
 # PR and master runs alternate (6 each), and each benchmark's minimum across
-# its runs is compared (best achievable performance).
+# its runs is compared (best achievable performance). A benchmark past its
+# threshold fails the job only if all 6 PR runs are slower than all 6 master
+# runs; otherwise it is reported as not confirmed.
 
 name: Benchmark
 
@@ -173,6 +175,8 @@ jobs:
           --relaxed-benchmarks="${RELAXED_BENCHMARKS}" \
           --relaxed-threshold-2="${RELAXED_THRESHOLD_2}" \
           --relaxed-benchmarks-2="${RELAXED_BENCHMARKS_2}" \
+          --baseline-runs build-master/master_run_*.txt \
+          --current-runs build/pr_run_*.txt \
           --github-actions | tee benchmark_report.txt || exit_code=$?
         if [ "$exit_code" -eq 1 ]; then
           echo "has_regression=true" >> "$GITHUB_OUTPUT"
