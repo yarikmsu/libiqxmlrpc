@@ -1030,6 +1030,45 @@ BOOST_AUTO_TEST_CASE(io_error_names_its_ssl_get_error_code)
                       packed.what());
 }
 
+// Every SSL_get_error() code that OpenSSL defines gets its own name.
+BOOST_AUTO_TEST_CASE(io_error_names_every_ssl_get_error_code)
+{
+  SslContextGuard guard(iqnet::ssl::Ctx::client_only());
+
+  struct Named { int code; const char* name; };
+  const Named codes[] = {
+    { SSL_ERROR_NONE,             "SSL_ERROR_NONE" },
+    { SSL_ERROR_SSL,              "SSL_ERROR_SSL" },
+    { SSL_ERROR_WANT_READ,        "SSL_ERROR_WANT_READ" },
+    { SSL_ERROR_WANT_WRITE,       "SSL_ERROR_WANT_WRITE" },
+    { SSL_ERROR_WANT_X509_LOOKUP, "SSL_ERROR_WANT_X509_LOOKUP" },
+    { SSL_ERROR_SYSCALL,          "SSL_ERROR_SYSCALL" },
+    { SSL_ERROR_ZERO_RETURN,      "SSL_ERROR_ZERO_RETURN" },
+    { SSL_ERROR_WANT_CONNECT,     "SSL_ERROR_WANT_CONNECT" },
+    { SSL_ERROR_WANT_ACCEPT,      "SSL_ERROR_WANT_ACCEPT" },
+#ifdef SSL_ERROR_WANT_ASYNC
+    { SSL_ERROR_WANT_ASYNC,       "SSL_ERROR_WANT_ASYNC" },
+#endif
+#ifdef SSL_ERROR_WANT_ASYNC_JOB
+    { SSL_ERROR_WANT_ASYNC_JOB,   "SSL_ERROR_WANT_ASYNC_JOB" },
+#endif
+#ifdef SSL_ERROR_WANT_CLIENT_HELLO_CB
+    { SSL_ERROR_WANT_CLIENT_HELLO_CB, "SSL_ERROR_WANT_CLIENT_HELLO_CB" },
+#endif
+#ifdef SSL_ERROR_WANT_RETRY_VERIFY
+    { SSL_ERROR_WANT_RETRY_VERIFY, "SSL_ERROR_WANT_RETRY_VERIFY" },
+#endif
+  };
+
+  for (const Named& c : codes) {
+    const iqnet::ssl::io_error e(c.code);
+    // what() is "SSL: " and the name, so this also rules out a longer name
+    // that only starts with this one.
+    BOOST_CHECK_EQUAL(std::string(e.what()), std::string("SSL: ") + c.name);
+    BOOST_CHECK_EQUAL(e.code(), static_cast<unsigned long>(c.code));
+  }
+}
+
 // An entry that other code left in the thread's queue must not be reported
 // as the cause of a later, unrelated failure.
 BOOST_AUTO_TEST_CASE(failed_certificate_load_ignores_older_error)
