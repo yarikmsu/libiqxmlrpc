@@ -1019,9 +1019,39 @@ BOOST_AUTO_TEST_CASE(io_error_names_its_ssl_get_error_code)
   const iqnet::ssl::need_write nw;
   BOOST_CHECK_MESSAGE(contains(nw.what(), "SSL_ERROR_WANT_WRITE"), nw.what());
 
-  const iqnet::ssl::io_error lookup(SSL_ERROR_WANT_X509_LOOKUP);
-  BOOST_CHECK_MESSAGE(contains(lookup.what(), "SSL_ERROR_WANT_X509_LOOKUP"),
-                      lookup.what());
+  // io_error is public, so a caller can pass any code, not only the ones
+  // that throw_io_exception() sends to it. An exact match, because one name
+  // can start with another (SSL_ERROR_WANT_ASYNC, SSL_ERROR_WANT_ASYNC_JOB).
+#define IQXMLRPC_SSL_CODE(code) { code, #code }
+  const struct { int code; const char* name; } codes[] = {
+    IQXMLRPC_SSL_CODE(SSL_ERROR_NONE),
+    IQXMLRPC_SSL_CODE(SSL_ERROR_SSL),
+    IQXMLRPC_SSL_CODE(SSL_ERROR_WANT_READ),
+    IQXMLRPC_SSL_CODE(SSL_ERROR_WANT_WRITE),
+    IQXMLRPC_SSL_CODE(SSL_ERROR_WANT_X509_LOOKUP),
+    IQXMLRPC_SSL_CODE(SSL_ERROR_SYSCALL),
+    IQXMLRPC_SSL_CODE(SSL_ERROR_ZERO_RETURN),
+    IQXMLRPC_SSL_CODE(SSL_ERROR_WANT_CONNECT),
+    IQXMLRPC_SSL_CODE(SSL_ERROR_WANT_ACCEPT),
+#ifdef SSL_ERROR_WANT_ASYNC
+    IQXMLRPC_SSL_CODE(SSL_ERROR_WANT_ASYNC),
+#endif
+#ifdef SSL_ERROR_WANT_ASYNC_JOB
+    IQXMLRPC_SSL_CODE(SSL_ERROR_WANT_ASYNC_JOB),
+#endif
+#ifdef SSL_ERROR_WANT_CLIENT_HELLO_CB
+    IQXMLRPC_SSL_CODE(SSL_ERROR_WANT_CLIENT_HELLO_CB),
+#endif
+#ifdef SSL_ERROR_WANT_RETRY_VERIFY
+    IQXMLRPC_SSL_CODE(SSL_ERROR_WANT_RETRY_VERIFY),
+#endif
+  };
+#undef IQXMLRPC_SSL_CODE
+  for (const auto& c : codes) {
+    const iqnet::ssl::io_error e(c.code);
+    BOOST_CHECK_EQUAL(std::string(e.what()), std::string("SSL: ") + c.name);
+    BOOST_CHECK_EQUAL(e.code(), static_cast<unsigned long>(c.code));
+  }
 
   // An OpenSSL error code still gets its reason.
   const iqnet::ssl::exception packed(
