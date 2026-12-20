@@ -332,6 +332,27 @@ Look into ChangeLog file for full list of changes.
       SSL_get_error() code, for example "SSL: SSL_ERROR_WANT_READ".
       Before, they gave "SSL: unknown error" with OpenSSL 3 and later, and
       an unrelated reason with OpenSSL 1.1.
+    * With a thread pool, a connection that closed while a worker sent its
+      reply could stay registered with the reactor after it was deleted,
+      and the server then used freed memory. Now HTTP and HTTPS
+      connections stop the delivery first, and then leave the reactor.
+      When a worker cannot hand over its reply, the server now closes the
+      connection. Before, the connection stayed open without a reply.
+    * When the server could not build a reply (for example, no memory for a
+      very large result), it deleted the request's executor twice, which
+      could crash the program. Now the client gets a fault, also when
+      the log stream throws.
+    * When there was no memory to register a socket, the reactor kept a
+      part of the registration. The server then used all of a CPU core,
+      and the next connection with the same socket number could be closed
+      without a reply.
+    * When a custom connection closed itself while it sent a reply from
+      the reactor thread, the server could still use it after it was
+      deleted.
+    * When a connection was deleted while it was still registered with
+      the reactor, the next connection with the same socket number got
+      its events, and could be closed without a reply. Now the server
+      drops the old registration when it accepts a connection.
 
   New Features:
     * The maximum XML nesting depth can now be set: with
@@ -491,6 +512,21 @@ Look into ChangeLog file for full list of changes.
       start. Both this constructor and the default one now empty the
       thread's OpenSSL error queue, so code that throws an ssl::exception
       after its own failed OpenSSL call must read the queue first.
+    * iqxmlrpc::Server_connection has new members, so a program that
+      subclasses it must be recompiled. Server_conn_factory<T> still works
+      with a thread pool and a connection that deletes itself in finish().
+      With a thread pool, finish() should call invalidate_guard() and
+      then remove all reactor registrations, before "delete this". With
+      the new Server_conn_factory<T, true>, finish() takes the same two
+      steps, and then calls finish_connection() in place of "delete
+      this": finish_connection() does not remove reactor registrations.
+      The server now also calls terminate_idle() when a worker cannot hand
+      over a reply. So with a thread pool, do_schedule_response() should
+      throw, and not close the connection itself.
+    * When Server::schedule_response() throws, it no longer deletes the
+      executor. A custom executor that catches the exception can send a
+      fault instead; one that does not handle it must delete itself,
+      unless Server::schedule_execute() called it.
 
   Test Coverage:
     * The embedded test certificate now has subjectAltName=DNS:localhost,

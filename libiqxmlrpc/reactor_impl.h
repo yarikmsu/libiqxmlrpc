@@ -116,23 +116,31 @@ void Reactor<Lock>::register_handler( Event_handler* eh, Event_mask mask )
 {
   scoped_lock lk(lock);
 
-  if (eh->is_stopper())
-    num_stoppers++;
-
   Socket::Handler fd = eh->get_handler();
+  handlers_states.copy_for_write();  // COW: copy if readers hold references
+  auto added = handlers.emplace(fd, eh);
 
-  if( handlers.find(fd) == handlers.end() )
+  if( added.second )
   {
-    handlers_states.copy_for_write();  // COW: copy if readers hold references
-    handlers_states.push_back( HandlerState(fd, mask) );
-    handlers[fd] = eh;
+    // Without memory, leave no entry behind: the next connection may get
+    // the same socket number.
+    try {
+      handlers_states.push_back( HandlerState(fd, mask) );
+    }
+    catch( ... )
+    {
+      handlers.erase(added.first);
+      throw;
+    }
   }
   else
   {
-    handlers_states.copy_for_write();  // COW: copy if readers hold references
     auto i = find_handler_state(eh);
     i->mask |= mask;
   }
+
+  if (eh->is_stopper())
+    num_stoppers++;
 }
 
 template <class Lock>
@@ -238,12 +246,9 @@ void Reactor<Lock>::invoke_servers_handler(
   }
 }
 
-// THREADING SAFETY NOTE:
-// This function is ONLY called from the reactor thread. Handler registration
-// and unregistration also only occur from the reactor thread. This single-threaded
-// access pattern guarantees that the handler pointer remains valid throughout
-// this function's execution, even though find_handler() releases the lock.
-// If this threading model changes, consider using shared_ptr for handlers.
+// Only the reactor thread dispatches and finishes handlers. Pool workers
+// can register OUTPUT concurrently, so a pooled handler must stop delivery
+// and remove any late registration in finish() before releasing ownership.
 template <class Lock>
 void Reactor<Lock>::invoke_event_handler( const Reactor_base::HandlerState& hs )
 {

@@ -49,7 +49,7 @@ private:
   void do_schedule_response() override;
 };
 
-typedef Server_conn_factory<Http_server_connection> Http_conn_factory;
+typedef Server_conn_factory<Http_server_connection, true> Http_conn_factory;
 
 } // anonymous namespace
 
@@ -95,9 +95,10 @@ void Http_server_connection::post_accept()
 
 void Http_server_connection::finish()
 {
+  // A worker may have registered OUTPUT since the reactor unregistered us.
   invalidate_guard();
-  server->unregister_connection(this);
-  delete this;
+  reactor->unregister_handler( this );
+  finish_connection();
 }
 
 
@@ -214,9 +215,6 @@ void Http_server_connection::do_schedule_response()
 
 void Http_server_connection::terminate_idle()
 {
-  // Called by the server's idle or discard timeout, when no executor
-  // works on this connection.
-  reactor->unregister_handler( this );
   finish();
 }
 

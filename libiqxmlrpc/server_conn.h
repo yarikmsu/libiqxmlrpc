@@ -6,6 +6,7 @@
 #define IQXMLRPC_SERVER_CONN_H
 
 #include <chrono>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -23,22 +24,40 @@ namespace iqxmlrpc {
 class Server;
 class Server_connection;
 
-// SECURITY: Guard object for safe cross-thread connection access (CWE-416).
-// Outlives the connection via shared_ptr; mutex serializes deletion
-// vs. response delivery to prevent use-after-free.
+// The guard may outlive the connection. Its mutex serializes delivery with
+// invalidation, so a connection that calls invalidate_guard() before it is
+// deleted waits for a running delivery. Delivery also owns a transport that
+// has a shared owner.
 class LIBIQXMLRPC_API ConnectionGuard {
 public:
-  explicit ConnectionGuard(Server_connection* conn);
-
   ConnectionGuard(const ConnectionGuard&) = delete;
   ConnectionGuard& operator=(const ConnectionGuard&) = delete;
 
   void invalidate();
-  bool try_schedule_response(http::Packet* packet);
+  bool try_schedule_response(http::Packet* packet) noexcept;
 
 private:
-  mutable std::mutex mutex_;
-  Server_connection* conn_;
+  friend class Server;
+  friend class Server_connection;
+  explicit ConnectionGuard(Server_connection* conn);
+
+  // Call with mutex_ locked. Returns null when the connection is closed.
+  // The result owns the transport only if it has a shared owner. Another
+  // transport stays valid while mutex_ is locked, and on the reactor
+  // thread, which is the one that closes it.
+  std::shared_ptr<Server_connection> lock_connection() const;
+
+  // The same for a caller that does not hold mutex_.
+  std::shared_ptr<Server_connection> open_connection();
+
+  // A transport may close from inside its own scheduling callback.
+  std::recursive_mutex mutex_{};
+  Server_connection* conn_;  // null after invalidate()
+  std::weak_ptr<Server_connection> owner_{};
+  bool shared_ = false;
+  bool failed_ = false;
+  // Intrusive server queue so a scheduling failure needs no allocation.
+  std::shared_ptr<ConnectionGuard> next_failed_{};
 };
 
 using ConnectionGuardPtr = std::shared_ptr<ConnectionGuard>;
@@ -70,6 +89,13 @@ public:
   //! Get the connection guard for safe cross-thread access.
   ConnectionGuardPtr connection_guard() const { return conn_guard_; }
 
+  //! Let pool delivery keep this connection alive while it runs.
+  //! Server_conn_factory<T, true> calls it. A factory that keeps its
+  //! connections in a shared_ptr itself must call it before post_accept().
+  //! Without it, finish() must call invalidate_guard() before it deletes
+  //! the connection.
+  void set_shared_owner( const std::shared_ptr<Server_connection>& );
+
   void set_server( Server* s )
   {
     server = s;
@@ -99,7 +125,7 @@ public:
   bool try_claim_for_termination();
 
   //! Close this connection now.
-  //! Called by the server when its idle or discard timeout expires.
+  //! Called on the reactor thread after a timeout or failed delivery.
   virtual void terminate_idle() = 0;
 
 protected:
@@ -108,6 +134,11 @@ protected:
   char* read_buf() { return &read_buf_[0]; }
   size_t read_buf_sz() const { return read_buf_.size(); }
 
+  //! Start sending `response`. With a thread pool, this runs on a worker,
+  //! maybe before Server::schedule_execute() returns on the reactor thread.
+  //! So do not close the connection here on a worker: the reactor thread
+  //! may still use it. Throw instead, and the server then calls
+  //! terminate_idle() on the reactor thread.
   virtual void do_schedule_response() = 0;
 
   //! After an error reply, a connection drops its input until the client
@@ -117,11 +148,27 @@ protected:
   //! server's bandwidth until the discard timeout.
   bool discard_limit_reached( size_t& dropped, size_t n ) const;
 
-  //! Invalidate the connection guard before destroying the connection.
+  //! Stop pool delivery before modifying transport state during close.
+  //! Waits for a concurrent delivery.
   void invalidate_guard();
 
+  //! After removing reactor registrations, close a factory-owned connection.
+  //! If delivery may still be scheduling events, invalidate the guard before
+  //! removing registrations. Active delivery keeps the transport alive after
+  //! the factory releases its ownership here.
+  void finish_connection();
+
 private:
+  friend class ConnectionGuard;
+  template <class Transport, bool SharedOwnership> friend class Server_conn_factory;
+
+  // Calls do_schedule_response(), which may close the connection. One with
+  // a shared owner is deleted only after that call. Use no member after it.
+  // Throws only when the connection is still open.
+  void send_response();
+
   ConnectionGuardPtr conn_guard_;
+  std::shared_ptr<Server_connection> accepted_owner_;
   std::vector<char> read_buf_;
 
   // Mutex for idle state - provides defensive synchronization.
@@ -138,7 +185,13 @@ private:
 #endif
 
 //! Server connections factory.
-template < class Transport >
+//! With a thread pool, finish() of a transport should first call
+//! invalidate_guard() and then remove its reactor registrations: a worker
+//! may have added OUTPUT since the reactor removed the transport.
+//! By default, finish() ends with "delete this". With SharedOwnership, it
+//! must end with finish_connection() instead. The transport then stays
+//! alive until a running do_schedule_response() returns.
+template <class Transport, bool SharedOwnership = false>
 class Server_conn_factory: public iqnet::Serial_conn_factory<Transport>
 {
   Server* server;
@@ -161,6 +214,25 @@ public:
   {
     c->set_server( server );
     c->set_reactor( reactor );
+  }
+
+  void create_accepted( const iqnet::Socket& sock ) override
+  {
+    if constexpr (SharedOwnership) {
+      std::shared_ptr<Transport> conn(this->allocate_accepted(sock));
+      conn->accepted_owner_ = conn;
+      conn->set_shared_owner(conn);
+      try {
+        post_create(conn.get());
+        conn->post_accept();
+      } catch (...) {
+        conn->invalidate_guard();
+        conn->accepted_owner_.reset();
+        throw;
+      }
+    } else {
+      iqnet::Serial_conn_factory<Transport>::create_accepted(sock);
+    }
   }
 };
 

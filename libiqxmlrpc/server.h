@@ -160,6 +160,10 @@ public:
   iqnet::Reactor_base* get_reactor();
 
   void schedule_execute( std::unique_ptr<http::Packet>, Server_connection* );
+
+  //! Send the response and delete the executor, which may be null.
+  //! When this throws (for example, no memory to build the reply), the
+  //! executor is not deleted, so the caller can still send a fault with it.
   void schedule_response( const Response&, Server_connection*, Executor* );
   void schedule_response( const Response&, const ConnectionGuardPtr&, Executor* );
 
@@ -169,6 +173,9 @@ protected:
   iqnet::Accepted_conn_factory* get_conn_factory();
 
 private:
+  friend class ConnectionGuard;
+  void queue_failed_response(const ConnectionGuardPtr&);
+  void close_failed_responses();
   int poll_timeout_ms() const;
   void check_idle_timeouts();
   void check_discard_timeouts();
