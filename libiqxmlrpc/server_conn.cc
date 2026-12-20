@@ -18,32 +18,57 @@ using namespace iqxmlrpc;
 // ConnectionGuard
 // ---------------------------------------------------------------------------
 
-ConnectionGuard::ConnectionGuard(Server_connection* conn)
-  : mutex_()
-  , conn_(conn)
+ConnectionGuard::ConnectionGuard(Server_connection* conn):
+  conn_(conn)
 {
 }
 
 void ConnectionGuard::invalidate()
 {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
   conn_ = nullptr;
 }
 
-bool ConnectionGuard::try_schedule_response(http::Packet* packet)
+std::shared_ptr<Server_connection> ConnectionGuard::lock_connection() const
 {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (!conn_) {
-    delete packet;
-    return false;
-  }
+  if (!conn_)
+    return nullptr;
+  if (shared_)
+    return owner_.lock();
+  // Points to the connection but owns nothing.
+  return std::shared_ptr<Server_connection>(std::shared_ptr<void>(), conn_);
+}
+
+std::shared_ptr<Server_connection> ConnectionGuard::open_connection()
+{
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  return lock_connection();
+}
+
+bool ConnectionGuard::try_schedule_response(http::Packet* packet) noexcept
+{
+  std::unique_ptr<http::Packet> pending(packet);
+  // Release ownership after unlocking, since this may destroy the transport.
+  std::shared_ptr<Server_connection> conn;
   try {
-    conn_->schedule_response(packet);
-    return true;
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    conn = lock_connection();
+    if (!conn || failed_)
+      return false;
+
+    try {
+      conn->schedule_response(pending.release());
+      return true;
+    } catch (...) {
+      // Still open, see send_response(). Prevent retries and let the
+      // reactor close it.
+      if (conn->server) {
+        failed_ = true;
+        conn->server->queue_failed_response(conn->conn_guard_);
+      }
+      throw;
+    }
   } catch (const std::exception& e) {
-    // Server_connection::schedule_response() wraps packet in unique_ptr
-    // immediately, so if it throws, the packet is freed during stack
-    // unwinding. Log and signal failure without killing the pool thread.
     (void)std::fprintf(stderr,
       "iqxmlrpc: WARNING: ConnectionGuard::try_schedule_response() failed: %s\n",
       e.what());
@@ -67,7 +92,8 @@ Server_connection::Server_connection( const iqnet::Inet_addr& a ):
   response(),
   response_offset(0),
   keep_alive(false),
-  conn_guard_(std::make_shared<ConnectionGuard>(this)),
+  conn_guard_(new ConnectionGuard(this)),
+  accepted_owner_(),
   read_buf_(65536, '\0'),
   idle_mutex_(),
   is_waiting_input_(false),
@@ -80,14 +106,29 @@ Server_connection::~Server_connection()
 {
   // Defense-in-depth: ensure guard is invalidated even if subclass
   // forgot to call invalidate_guard() in finish().
-  if (conn_guard_)
-    conn_guard_->invalidate();
+  invalidate_guard();
+}
+
+
+void Server_connection::set_shared_owner( const std::shared_ptr<Server_connection>& owner )
+{
+  std::lock_guard<std::recursive_mutex> lock(conn_guard_->mutex_);
+  conn_guard_->owner_ = owner;
+  conn_guard_->shared_ = true;
 }
 
 
 void Server_connection::invalidate_guard()
 {
   conn_guard_->invalidate();
+}
+
+
+void Server_connection::finish_connection()
+{
+  invalidate_guard();
+  server->unregister_connection(this);
+  auto owner = std::move(accepted_owner_);
 }
 
 
@@ -104,8 +145,8 @@ std::unique_ptr<http::Packet> Server_connection::read_request( const std::string
     } else if( preader.expect_continue() ) {
       response = "HTTP/1.1 100\r\n\r\n";
       keep_alive = true;
-      do_schedule_response();
       preader.set_continue_sent();
+      send_response();
     }
 
     return r;
@@ -123,7 +164,22 @@ void Server_connection::schedule_response( http::Packet* pkt )
   p->set_keep_alive( keep_alive );
   response = p->dump();
   response_offset = 0;  // Reset offset for new response
-  do_schedule_response();
+  send_response();
+}
+
+
+void Server_connection::send_response()
+{
+  const ConnectionGuardPtr guard = conn_guard_;
+  const auto owner = guard->open_connection();
+  try {
+    do_schedule_response();
+  } catch (...) {
+    if (guard->open_connection())
+      throw;
+    // The reactor would use the deleted connection after an exception.
+    (void)std::fputs("iqxmlrpc: WARNING: a connection failed after it closed itself\n", stderr);
+  }
 }
 
 

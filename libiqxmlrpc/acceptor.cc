@@ -29,6 +29,16 @@ using namespace iqnet::accept_errors;
 
 namespace {
 
+// The reactor finds an entry by its socket number, so this stands for
+// whatever handler last registered that number.
+class Socket_number: public Event_handler {
+  Socket::Handler fd_;
+
+public:
+  explicit Socket_number( Socket::Handler fd ): fd_( fd ) {}
+  Socket::Handler get_handler() const override { return fd_; }
+};
+
 int open_reserve_fd()
 {
 #ifndef WIN32
@@ -208,6 +218,21 @@ void Acceptor::accept()
 
 void Acceptor::start_connection( Socket& new_sock )
 {
+  // A connection deleted while it was still registered left its entry.
+  // The kernel has given its socket number to new_sock, so the entry is
+  // stale. Drop it before the new connection registers: the new one may
+  // get the deleted one's address, and the reactor could not tell them
+  // apart.
+  try {
+    Socket_number stale( new_sock.get_handler() );
+    reactor->unregister_handler( &stale );
+  }
+  catch( ... )
+  {
+    new_sock.close();
+    throw;
+  }
+
   // Local shared_ptr copy keeps firewall alive: set_firewall() may replace it concurrently.
   auto fw = std::atomic_load(&firewall);
   if( fw && !admitted( *fw, new_sock ) )

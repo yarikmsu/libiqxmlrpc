@@ -64,6 +64,23 @@ class Serial_conn_factory: public Accepted_conn_factory {
 public:
   void create_accepted( const Socket& sock ) override
   {
+    Conn_type* c = allocate_accepted( sock );
+    try {
+      post_create( c );
+      c->post_accept();
+    }
+    catch( ... )
+    {
+      delete c;
+      throw;
+    }
+  }
+
+  virtual void post_create( Conn_type* ) {}
+
+protected:
+  static Conn_type* allocate_accepted( const Socket& sock )
+  {
     static_assert( alignof(Conn_type) <= __STDCPP_DEFAULT_NEW_ALIGNMENT__,
                    "Conn_type needs aligned allocation" );
     static_assert( !detail::has_own_operator_new<Conn_type>::value &&
@@ -82,9 +99,8 @@ public:
       throw;
     }
 
-    Conn_type* c = nullptr;
     try {
-      c = new( mem ) Conn_type( sock );
+      return new( mem ) Conn_type( sock );
     }
     catch( ... )
     {
@@ -93,19 +109,7 @@ public:
       ::operator delete( mem );
       throw;
     }
-
-    try {
-      post_create( c );
-      c->post_accept();
-    }
-    catch( ... )
-    {
-      delete c;
-      throw;
-    }
   }
-
-  virtual void post_create( Conn_type* ) {}
 };
 
 } // namespace iqnet

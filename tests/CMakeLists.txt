@@ -79,6 +79,9 @@ set_tests_properties(thread-safety-test PROPERTIES
     TIMEOUT 180
     LABELS "lockfree_stress")
 
+iqxmlrpc_test(connection-guard-test test_connection_guard.cc)
+set_tests_properties(connection-guard-test PROPERTIES TIMEOUT 60)
+
 # ValueOptions thread safety tests (separate binary for TSan coverage)
 # These test std::atomic globals, NOT Boost.Lockfree, so they run cleanly under TSan.
 iqxmlrpc_test(value-options-thread-safety-test test_value_options_thread_safety.cc)

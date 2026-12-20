@@ -43,7 +43,7 @@ protected:
   void do_schedule_response() override;
 };
 
-typedef Server_conn_factory<Https_server_connection> Https_conn_factory;
+typedef Server_conn_factory<Https_server_connection, true> Https_conn_factory;
 
 } // anonymous namespace
 
@@ -82,18 +82,15 @@ inline void Https_server_connection::my_reg_recv()
 
 void Https_server_connection::finish()
 {
+  // A worker may have registered OUTPUT since the reactor unregistered us.
   invalidate_guard();
-  server->unregister_connection(this);
-  delete this;
+  cancel_events();
+  finish_connection();
 }
 
 
 void Https_server_connection::terminate_idle()
 {
-  // Called by the server's idle or discard timeout, when no executor
-  // works on this connection. The reactor keeps a pointer to the
-  // connection by socket number, so remove it there before deleting.
-  cancel_events();
   finish();
 }
 

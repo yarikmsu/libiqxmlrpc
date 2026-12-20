@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -63,6 +64,7 @@ public:
   // the server closes them. Also guarded by connections_mutex.
   std::map<Server_connection*, std::chrono::steady_clock::time_point> discard_deadlines;
   mutable std::mutex connections_mutex;
+  ConnectionGuardPtr failed_responses{};
 
   // Mutex for acceptor - protects against race between set_firewall()
   // from main thread and work() from worker thread
@@ -116,6 +118,7 @@ Server::~Server()
 {
   // Wait for in-flight pool executors to finish before destroying Server state.
   impl->exec_factory->drain();
+  close_failed_responses();
   // Free the connections that are still open, for example one that waits
   // for its client after an error reply. After drain() no request runs,
   // so each of them is registered with the reactor. work() leaves them
@@ -287,6 +290,20 @@ void Server::register_connection(Server_connection* conn)
   impl->connections.insert(conn);
 }
 
+namespace {
+
+// For code that must go on when the log stream throws.
+void log_without_throwing(Server& server, const char* text, const char* detail = "") noexcept
+{
+  try {
+    server.log_err_msg(std::string(text) + detail);
+  } catch (...) {
+    (void)std::fprintf(stderr, "iqxmlrpc: WARNING: %s%s (the server log failed too)\n", text, detail);
+  }
+}
+
+} // anonymous namespace
+
 void Server::unregister_connection(Server_connection* conn)
 {
   // SECURITY: Notify firewall that connection is closing for accurate tracking.
@@ -296,9 +313,9 @@ void Server::unregister_connection(Server_connection* conn)
     try {
       fw->release(conn->get_peer_addr());
     } catch (const std::exception& e) {
-      log_err_msg(std::string("Firewall release failed: ") + e.what());
+      log_without_throwing(*this, "Firewall release failed: ", e.what());
     } catch (...) {
-      log_err_msg("Firewall release failed: unknown exception");
+      log_without_throwing(*this, "Firewall release failed: unknown exception");
     }
   }
 
@@ -372,6 +389,12 @@ http::Packet* make_error_reply(const http::Error_response& e)
 void Server::schedule_execute( std::unique_ptr<http::Packet> packet, Server_connection* conn )
 {
   Executor* executor = nullptr;
+  const ConnectionGuardPtr guard = conn->connection_guard();
+  // A connection that closed while it sent a reply gets no second one.
+  auto send_fault = [&]( int code, const std::string& text ) {
+    if (guard->open_connection())
+      schedule_response( Response(code, text), conn, nullptr );
+  };
 
   try {
     std::optional<std::string> authname = authenticate(*packet, impl->auth_plugin);
@@ -398,29 +421,30 @@ void Server::schedule_execute( std::unique_ptr<http::Packet> packet, Server_conn
   }
   catch( const iqxmlrpc::http::Error_response& e )
   {
-    log_err_msg( e.what() );
     std::unique_ptr<Executor> executor_to_delete(executor);
-    conn->schedule_response( make_error_reply(e) );
+    log_without_throwing( *this, e.what() );
+    if (guard->open_connection())
+      conn->schedule_response( make_error_reply(e) );
   }
   catch( const iqxmlrpc::Exception& e )
   {
     // Library exceptions carry XML-RPC interop fault codes; safe to return.
-    log_err_msg( std::string("Server: ") + e.what() );
-    Response err_r( e.code(), e.what() );
-    schedule_response( err_r, conn, executor );
+    std::unique_ptr<Executor> executor_to_delete(executor);
+    log_without_throwing( *this, "Server: ", e.what() );
+    send_fault( e.code(), e.what() );
   }
   catch( const std::exception& e )
   {
     // CWE-209: generic message to client, detail logged server-side.
-    log_err_msg( std::string("Server: ") + e.what() );
-    Response err_r( -32500, GENERIC_FAULT_MSG );
-    schedule_response( err_r, conn, executor );
+    std::unique_ptr<Executor> executor_to_delete(executor);
+    log_without_throwing( *this, "Server: ", e.what() );
+    send_fault( -32500, GENERIC_FAULT_MSG );
   }
   catch( ... )
   {
-    log_err_msg( "Server: Unknown exception" );
-    Response err_r( -32500, GENERIC_FAULT_MSG );
-    schedule_response( err_r, conn, executor );
+    std::unique_ptr<Executor> executor_to_delete(executor);
+    log_without_throwing( *this, "Server: Unknown exception" );
+    send_fault( -32500, GENERIC_FAULT_MSG );
   }
 }
 
@@ -428,20 +452,54 @@ void Server::schedule_execute( std::unique_ptr<http::Packet> packet, Server_conn
 void Server::schedule_response(
   const Response& resp, Server_connection* conn, Executor* exec )
 {
-  std::unique_ptr<Executor> executor_to_delete(exec);
   std::string resp_str = dump_response(resp);
   auto *packet = new http::Packet(new http::Response_header(), std::move(resp_str));
   conn->schedule_response( packet );
+  std::unique_ptr<Executor> executor_to_delete(exec);
 }
 
 void Server::schedule_response(
   const Response& resp, const ConnectionGuardPtr& guard, Executor* exec )
 {
-  std::unique_ptr<Executor> executor_to_delete(exec);
   std::string resp_str = dump_response(resp);
   auto *packet = new http::Packet(new http::Response_header(), std::move(resp_str));
-  if (!guard->try_schedule_response(packet)) {
-    log_err_msg("Response delivery failed (connection may have been closed)");
+  // Nothing below throws.
+  std::unique_ptr<Executor> executor_to_delete(exec);
+  if (!guard->try_schedule_response(packet))
+    log_without_throwing(*this, "Response delivery failed (connection may have been closed)");
+}
+
+// The pool executor interrupts the reactor after handing off its response.
+void Server::queue_failed_response(const ConnectionGuardPtr& guard)
+{
+  std::lock_guard<std::mutex> lock(impl->connections_mutex);
+  guard->next_failed_ = std::move(impl->failed_responses);
+  impl->failed_responses = guard;
+}
+
+void Server::close_failed_responses()
+{
+  ConnectionGuardPtr pending;
+  {
+    std::lock_guard<std::mutex> lock(impl->connections_mutex);
+    pending = std::move(impl->failed_responses);
+  }
+  // Never take a guard lock under connections_mutex. A reactor event
+  // may already have closed the connection since the worker queued it.
+  while (pending) {
+    auto guard = std::move(pending);
+    pending = std::move(guard->next_failed_);
+    const std::shared_ptr<Server_connection> conn = guard->open_connection();
+    if (!conn)
+      continue;
+    // The other connections in the list have no other way to close.
+    try {
+      conn->terminate_idle();
+    } catch (const std::exception& e) {
+      log_without_throwing(*this, "Closing a connection failed: ", e.what());
+    } catch (...) {
+      log_without_throwing(*this, "Closing a connection failed: unknown exception");
+    }
   }
 }
 
@@ -557,6 +615,7 @@ void Server::work()
     while (!impl->exit_flag)
     {
       (void)get_reactor()->handle_events(poll_timeout_ms());
+      close_failed_responses();
       check_idle_timeouts();
       check_discard_timeouts();
     }
